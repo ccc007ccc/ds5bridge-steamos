@@ -20,8 +20,10 @@ There is no DS5Bridge systemd service and no separately updated backend. Decky
 loads the Python backend and directly supervises the foreground runtime. The
 only systemd integration is an ephemeral `/run` drop-in for SteamOS's existing
 `bluetooth.service`, because an `LD_PRELOAD` hook must be present when BlueZ
-starts. Every executable and source payload belongs to the same plugin package.
-Prebuilt module downloads remain out of scope.
+starts. The verified runtime ELF and hook execute from short-lived `/run`
+snapshots so Decky can replace the plugin package without writing over a mapped
+file. They still belong to the same plugin package and have no separate update
+path. Prebuilt module downloads remain out of scope.
 
 The authoritative design is documented in:
 
@@ -47,7 +49,7 @@ distrobox enter dev -- bash -lc '
 ```
 
 `pnpm package` verifies and stages the pinned kernel and runtime payloads, builds
-the Decky frontend, and writes `out/ds5bridge-steamos-0.2.3.zip`. Ordinary tests and
+the Decky frontend, and writes `out/ds5bridge-steamos-0.2.4.zip`. Ordinary tests and
 the manual local-build integration test never load or unload host modules.
 
 To exercise the real SteamOS builder without loading modules:

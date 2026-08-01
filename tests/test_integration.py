@@ -242,6 +242,24 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(lifecycle.events, [])
             self.assertEqual(runner.calls, [])
 
+    async def test_uninstall_removes_verified_runtime_execution_snapshots(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            integration, _, _, _ = fixture(Path(temporary))
+            integration._ensure_owned_roots()
+            execution_root = integration.paths.run_root / "executables"
+            execution_root.mkdir(mode=0o700)
+            staged = execution_root / "staged"
+            staged.write_bytes(b"runtime snapshot")
+            digest = sha256_file(staged)
+            snapshot = execution_root / f"ds5bridge-runtime-{digest}"
+            staged.rename(snapshot)
+            snapshot.chmod(0o500)
+
+            await integration.remove_persistent_integration()
+
+            self.assertFalse(integration.paths.run_root.exists())
+            self.assertFalse(integration.paths.state_root.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

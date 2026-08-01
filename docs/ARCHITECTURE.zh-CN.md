@@ -37,12 +37,15 @@ Quick Access / 全屏 UI
 5. 把 hook 临时复制到 `/run/ds5bridge-steamos`；
 6. 写入 `/run/systemd/system/bluetooth.service.d` 临时 drop-in 并重启 BlueZ；
 7. 从 `/proc/<bluez-pid>/maps` 验证新 hook 已实际加载；
-8. 由插件直接启动 runtime 子进程并核对协议 19 控制 socket。
+8. 按 SHA-256 把 runtime ELF 固化到 `/run/ds5bridge-steamos/executables`；
+9. 由插件直接启动该临时快照并核对协议 19 控制 socket。
 
 这里使用 BlueZ 的 systemd drop-in，是因为 hook 只能在 BlueZ 进程启动时注入；它
 不等于给 DS5Bridge 增加独立服务。hook 必须暂存到 `/run`，因为 SteamOS 的
 `bluetooth.service` 启用了 `ProtectHome=true`，无法读取 Decky 插件所在的
-`/home`。该临时文件在停止或重启后移除。
+`/home`。runtime 快照则隔离 Decky 的原地解压：插件更新可以覆盖包内 ELF，而不
+会写到旧进程正在执行的 inode。两者都是当前插件包内容的哈希校验副本，不是独立
+后台或第二套更新源，并在卸载或系统重启后清理。
 
 “停止 DS5Bridge”严格逆序执行：停止桥接和 runtime、移除 hook、重启 BlueZ 恢复
 原始行为，再卸载两个内核模块。任何一步失败都会保留错误和任务日志，不会把部分
@@ -77,7 +80,7 @@ DECKY_PLUGIN_RUNTIME_DIR/
   modules/                    已验证模块 bundle
   cache/builder/              rootless Podman builder 缓存
 
-/run/ds5bridge-steamos/       当前启用会话；重启即失效
+/run/ds5bridge-steamos/       hook、runtime 执行快照与当前会话；重启即失效
 /var/lib/ds5bridge-steamos/   root 私有 runtime 设置
 ```
 
@@ -89,7 +92,9 @@ DECKY_PLUGIN_RUNTIME_DIR/
 - `_main`：取消延迟卸载、恢复任务；若持久总开关为开，恢复完整运行事务。
 - `_unload`：在 Loader 的短时限内只向有收据的 runtime 发出退出信号；hook、BlueZ
   和模块保持原状，避免普通更新被完整停机事务拖死。若进程尚未退出则保留收据，
-  新实例核对 PID、启动时刻和实际可执行文件哈希后继续接管。
+  新实例核对 PID、启动时刻和实际可执行文件哈希后继续接管。runtime 从 `/run` 的
+  内容寻址快照执行，因此 Loader 在调用 `_unload` 前原地解压插件也不会被 ELF
+  `ETXTBSY` 阻塞。
 - 新 `_main`：总开关为开时幂等恢复完整运行事务；总开关为关时执行一次完整停止，
   清理上次更新中断留下的 runtime、hook 与已加载模块。
 - `_uninstall`：安排 15 秒延迟清理。插件更新会由新 `_main` 取消；真正卸载时才

@@ -13,7 +13,12 @@ from .errors import PluginError
 from .modules import ModuleLifecycle, ModuleStore
 from .platform import CommandPaths, HostFacts
 from .runner import CommandRunner
-from .runtime import RuntimePayload, RuntimeProcess, sha256_file
+from .runtime import (
+    RuntimePayload,
+    RuntimeProcess,
+    remove_execution_snapshots,
+    sha256_file,
+)
 from .storage import atomic_write_json, ensure_directory, read_json
 
 ENABLE_STAGES = (
@@ -535,6 +540,8 @@ class BridgeIntegration:
             marker = read_json(root / "owner.json", default=None)
             if marker != OWNER:
                 raise PluginError("integration_conflict", f"拒绝清理归属不明的目录：{root}")
+            if root == self.paths.run_root:
+                remove_execution_snapshots(root)
             allowed_files = {"owner.json", "runtime-process.json"}
             allowed_runtime_files = {"settings.json", ".control.sock.lock", "native.lock"}
             for child in list(root.iterdir()):

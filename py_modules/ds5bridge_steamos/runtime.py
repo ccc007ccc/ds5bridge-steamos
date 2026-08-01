@@ -4,8 +4,11 @@ import asyncio
 import hashlib
 import json
 import os
+import re
+import shutil
 import signal
 import stat
+import tempfile
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -19,8 +22,12 @@ PROTOCOL_VERSION = 19
 MONITOR_HZ = 2
 START_TIMEOUT_SECONDS = 10.0
 STOP_TIMEOUT_SECONDS = 20.0
-RELOAD_STOP_TIMEOUT_SECONDS = 1.0
 MAX_RUNTIME_LOG_LINES = 100
+EXECUTION_DIRECTORY = "executables"
+MAX_EXECUTION_BINARY_BYTES = 64 * 1024 * 1024
+
+_EXECUTION_NAME = re.compile(r"^ds5bridge-runtime-([0-9a-f]{64})$")
+_EXECUTION_TEMP_PREFIX = ".ds5bridge-runtime."
 
 CONTROL_METHODS = {
     "settings.reset",
@@ -41,6 +48,66 @@ def sha256_file(path: Path) -> str:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _validate_private_directory(path: Path) -> None:
+    metadata = path.lstat()
+    if (
+        not stat.S_ISDIR(metadata.st_mode)
+        or stat.S_ISLNK(metadata.st_mode)
+        or metadata.st_uid != os.geteuid()
+        or metadata.st_mode & 0o022
+    ):
+        raise PluginError("unsafe_runtime_path", f"runtime 执行目录不安全：{path}")
+
+
+def _validate_execution_binary(path: Path, digest: str, size: int) -> None:
+    try:
+        metadata = path.lstat()
+    except OSError as error:
+        raise PluginError("runtime_snapshot_failed", "无法核对 runtime 执行快照", str(error)) from error
+    if (
+        not stat.S_ISREG(metadata.st_mode)
+        or stat.S_ISLNK(metadata.st_mode)
+        or metadata.st_uid != os.geteuid()
+        or metadata.st_nlink != 1
+        or metadata.st_size != size
+        or metadata.st_mode & 0o222
+        or not metadata.st_mode & stat.S_IXUSR
+        or sha256_file(path) != digest
+    ):
+        raise PluginError("runtime_snapshot_conflict", "runtime 执行快照校验失败")
+
+
+def remove_execution_snapshots(run_root: Path) -> None:
+    root = run_root / EXECUTION_DIRECTORY
+    try:
+        root.lstat()
+    except FileNotFoundError:
+        return
+    _validate_private_directory(root)
+    for child in root.iterdir():
+        try:
+            metadata = child.lstat()
+        except OSError as error:
+            raise PluginError("runtime_snapshot_conflict", "无法核对 runtime 执行快照", str(error)) from error
+        if (
+            not stat.S_ISREG(metadata.st_mode)
+            or stat.S_ISLNK(metadata.st_mode)
+            or metadata.st_uid != os.geteuid()
+            or metadata.st_nlink != 1
+            or metadata.st_size > MAX_EXECUTION_BINARY_BYTES
+            or metadata.st_mode & 0o022
+        ):
+            raise PluginError("runtime_snapshot_conflict", f"拒绝清理未知 runtime 快照：{child}")
+        match = _EXECUTION_NAME.fullmatch(child.name)
+        if match is not None:
+            if sha256_file(child) != match.group(1):
+                raise PluginError("runtime_snapshot_conflict", f"runtime 快照哈希不匹配：{child}")
+        elif not child.name.startswith(_EXECUTION_TEMP_PREFIX):
+            raise PluginError("runtime_snapshot_conflict", f"拒绝清理未知 runtime 快照：{child}")
+        child.unlink()
+    root.rmdir()
 
 
 class RuntimePayload:
@@ -120,6 +187,56 @@ class RuntimePayload:
             or not {"status", "subscribe", "bridge.stop"}.issubset(advertised)
         ):
             raise PluginError("invalid_runtime_payload", "runtime 控制合同无效")
+
+    def materialize_binary(self, run_root: Path) -> Path:
+        """Create an immutable execution inode outside Decky's update target."""
+
+        self.validate()
+        descriptor = self.descriptor("bin/ds5bridge-runtime")
+        digest = descriptor.get("sha256")
+        size = descriptor.get("size")
+        if (
+            not isinstance(digest, str)
+            or _EXECUTION_NAME.fullmatch(f"ds5bridge-runtime-{digest}") is None
+            or not isinstance(size, int)
+            or size <= 0
+            or size > MAX_EXECUTION_BINARY_BYTES
+        ):
+            raise PluginError("invalid_runtime_payload", "runtime 二进制描述无效")
+        ensure_directory(run_root)
+        _validate_private_directory(run_root)
+        execution_root = run_root / EXECUTION_DIRECTORY
+        ensure_directory(execution_root)
+        _validate_private_directory(execution_root)
+        destination = execution_root / f"ds5bridge-runtime-{digest}"
+        try:
+            destination.lstat()
+        except FileNotFoundError:
+            descriptor_fd, temporary_name = tempfile.mkstemp(
+                prefix=_EXECUTION_TEMP_PREFIX,
+                dir=execution_root,
+            )
+            temporary = Path(temporary_name)
+            try:
+                os.fchmod(descriptor_fd, 0o500)
+                with os.fdopen(descriptor_fd, "wb", closefd=True) as target, self.binary.open(
+                    "rb"
+                ) as source:
+                    shutil.copyfileobj(source, target, length=1024 * 1024)
+                    target.flush()
+                    os.fsync(target.fileno())
+                _validate_execution_binary(temporary, digest, size)
+                os.replace(temporary, destination)
+                directory_fd = os.open(execution_root, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(directory_fd)
+                finally:
+                    os.close(directory_fd)
+            except BaseException:
+                temporary.unlink(missing_ok=True)
+                raise
+        _validate_execution_binary(destination, digest, size)
+        return destination
 
 
 class RuntimeProcess:
@@ -304,6 +421,14 @@ class RuntimeProcess:
         self.watch_task = None
         self.log_tasks = []
 
+    def _cancel_observers_for_reload(self) -> None:
+        for task in (self.monitor_task, self.watch_task, *self.log_tasks):
+            if task is not None and not task.done():
+                task.cancel()
+        self.monitor_task = None
+        self.watch_task = None
+        self.log_tasks = []
+
     async def _consume(self, stream: asyncio.StreamReader | None) -> None:
         if stream is None:
             return
@@ -379,7 +504,7 @@ class RuntimeProcess:
     async def start(self) -> dict[str, Any]:
         if self.running:
             return self.status or await self.request("status")
-        self.payload.validate()
+        executable = self.payload.materialize_binary(self.run_root)
         ensure_directory(self.run_root)
         ensure_directory(self.runtime_dir)
         ensure_directory(self.state_root)
@@ -394,7 +519,7 @@ class RuntimeProcess:
         self.telemetry = None
         try:
             process = await asyncio.create_subprocess_exec(
-                str(self.payload.binary),
+                str(executable),
                 "--runtime-dir",
                 str(self.runtime_dir),
                 "--state-dir",
@@ -490,12 +615,12 @@ class RuntimeProcess:
         self._notify()
 
     async def stop_for_reload(self) -> None:
-        """Stop only the plugin-owned runtime inside Decky's short reload window.
+        """Signal the owned runtime without delaying Decky's process shutdown.
 
         Hook, Bluetooth and module teardown belongs to an explicit user stop or
-        deferred uninstall.  A receipt is deliberately retained when the child
-        has not exited yet, so the next plugin instance can safely finish the
-        cross-version handover instead of losing ownership of an orphan.
+        deferred uninstall.  The receipt is deliberately retained after a
+        signal so the next plugin instance can safely finish the cross-version
+        handover instead of losing ownership of an orphan.
         """
 
         self.stopping = True
@@ -503,35 +628,17 @@ class RuntimeProcess:
         pid = process.pid if process is not None and process.returncode is None else None
         if pid is None:
             pid = self._owned_receipt_pid()
-        exited = pid is None
         if pid is not None:
             try:
                 os.kill(pid, signal.SIGTERM)
             except ProcessLookupError:
-                exited = True
+                self.receipt_path.unlink(missing_ok=True)
             else:
-                if process is not None and process.pid == pid:
-                    try:
-                        await asyncio.wait_for(
-                            process.wait(),
-                            timeout=RELOAD_STOP_TIMEOUT_SECONDS,
-                        )
-                        exited = True
-                    except TimeoutError:
-                        exited = False
-                else:
-                    deadline = time.monotonic() + RELOAD_STOP_TIMEOUT_SECONDS
-                    while time.monotonic() < deadline:
-                        if self._proc_start_ticks(pid) is None:
-                            exited = True
-                            break
-                        await asyncio.sleep(0.05)
-        if exited:
-            self.receipt_path.unlink(missing_ok=True)
+                self._log("runtime 已收到退出信号；保留进程收据供新版插件接管")
         else:
-            self._log("runtime 正在退出；保留进程收据供新版插件接管")
+            self.receipt_path.unlink(missing_ok=True)
         self.running = False
-        await self._cancel_observers()
+        self._cancel_observers_for_reload()
         self.process = None
         self.status = None
         self.telemetry = None
