@@ -1,25 +1,25 @@
 {
   "schema": 1,
   "repository": "ccc007ccc/ds5bridge-runtime",
-  "release_tag": "v0.2.0-alpha.2",
-  "version": "0.2.0-alpha.2",
+  "release_tag": "v0.2.0-alpha.3",
+  "version": "0.2.0-alpha.3",
   "architecture": "x86_64-unknown-linux-gnu",
   "archive": {
-    "file": "ds5bridge-runtime-0.2.0-alpha.2-x86_64-unknown-linux-gnu.tar.gz",
-    "sha256": "7c849496ad3293db7f2c2108056ed7bb690a38c86d6bc0ebedb843d2b188b378",
-    "size": 1006797,
-    "root": "ds5bridge-runtime-0.2.0-alpha.2-x86_64-unknown-linux-gnu"
+    "file": "ds5bridge-runtime-0.2.0-alpha.3-x86_64-unknown-linux-gnu.tar.gz",
+    "sha256": "4fb351d8e1788122457c16cc217837e325823994fc052c1cb7f3c32772a3d1a5",
+    "size": 1000124,
+    "root": "ds5bridge-runtime-0.2.0-alpha.3-x86_64-unknown-linux-gnu"
   },
   "protocol_version": 19,
   "files": {
     "bin/ds5bridge-runtime": {
-      "sha256": "400fd4e4d240fa6306e0d6bd824325dc9a64bc72c921551e3138f0a0cd5d9745",
-      "size": 1973712,
+      "sha256": "1cefd3f027fa8767cc217c7b43da292bd97f78d7a2829c6baca34d94ba7684f6",
+      "size": 1958336,
       "mode": 493
     },
     "lib/libds5bridge_bluez_hook.so": {
-      "sha256": "167eaa3de34a0854a02bfe95e44dc22bb4329e92569c64f558c8d637a000ddfc",
-      "size": 474904,
+      "sha256": "a0bc43351486a927b553c790bb9c16047ca61cca9258d15409eaf271c7eee046",
+      "size": 474880,
       "mode": 292
     },
     "contracts/control-api.v1.json": {
