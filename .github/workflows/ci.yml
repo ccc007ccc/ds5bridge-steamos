@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: '3.13'
+
+      - name: Install pinned frontend dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          corepack enable
+          corepack prepare pnpm@11.17.0 --activate
+          pnpm install --frozen-lockfile
+
+      - name: Verify frontend and backend
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm verify
+
+      - name: Build Decky package
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm package
+          python3 -m zipfile --test out/ds5bridge-steamos-0.1.0.zip
+
+      - name: Upload test package
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: ds5bridge-steamos
+          path: out/ds5bridge-steamos-0.1.0.zip
+          if-no-files-found: error
+          retention-days: 7

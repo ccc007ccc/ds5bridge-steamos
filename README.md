@@ -36,11 +36,22 @@ The SteamOS host is immutable. Build and test inside the `dev` distrobox:
 ```sh
 distrobox enter dev -- bash -lc '
   pnpm install --frozen-lockfile &&
-  pnpm test &&
-  pnpm build &&
-  python3 -m unittest discover -s tests -v
+  pnpm verify &&
+  pnpm package
 '
 ```
 
-The license is MIT; bundled kernel source retains its upstream SPDX licenses.
+`pnpm package` verifies and stages the pinned kernel source payload, builds the
+Decky frontend, and writes `out/ds5bridge-steamos-0.1.0.zip`. Ordinary tests and
+the manual local-build integration test never load or unload host modules.
 
+To exercise the real SteamOS builder without loading modules:
+
+```sh
+distrobox enter dev -- distrobox-host-exec env \
+  PYTHONPATH=/home/deck/Code/Steam/ds5bridge-steamos/py_modules \
+  python3 /home/deck/Code/Steam/ds5bridge-steamos/scripts/test-local-build.py \
+  --execute --keep --runtime-dir /tmp/ds5bridge-steamos-integration-runtime
+```
+
+The license is MIT; bundled kernel source retains its upstream SPDX licenses.

@@ -1,0 +1,29 @@
+{
+  "name": "ds5bridge-steamos",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "rollup -c",
+    "typecheck": "tsc --noEmit",
+    "test:frontend": "vitest run",
+    "test:backend": "PYTHONPATH=py_modules python3 -m unittest discover -s tests -v",
+    "test": "pnpm test:frontend && pnpm test:backend",
+    "prepare:payload": "python3 scripts/prepare-payload.py",
+    "package": "pnpm prepare:payload && pnpm build && python3 scripts/package-plugin.py",
+    "verify": "pnpm typecheck && pnpm test && pnpm build"
+  },
+  "dependencies": {
+    "react-icons": "^5.5.0"
+  },
+  "devDependencies": {
+    "@decky/api": "^1.1.3",
+    "@decky/rollup": "^1.0.2",
+    "@decky/ui": "^4.11.0",
+    "@types/react": "19.1.1",
+    "react": "19.1.1",
+    "rollup": "^4.53.3",
+    "typescript": "^5.9.3",
+    "vitest": "^3.2.4"
+  }
+}

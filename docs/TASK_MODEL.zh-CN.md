@@ -42,7 +42,8 @@ cleanup
 preflight → unload_modules → delete_bundles → cleanup → succeeded
 ```
 
-Decky 卸载额外执行 `delete_builder` 和 `delete_plugin_state`。
+Decky `_uninstall` 先安排延迟事务；若 15 秒内没有新版本 `_main` 取消，事务额外
+执行 `delete_builder` 和 `delete_plugin_state`。
 
 ## 持久快照
 
@@ -81,4 +82,3 @@ Decky 卸载额外执行 `delete_builder` 和 `delete_plugin_state`。
 - 无法证明所有权：停止恢复并报告冲突，不猜测、不递归强删。
 
 终态快照会一直保留到下一次任务开始，使用户能看到上一次成功结果或失败原因。
-

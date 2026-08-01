@@ -89,12 +89,15 @@ DECKY_PLUGIN_RUNTIME_DIR/
 
 ## Decky 生命周期
 
-- `_main`：恢复任务快照，清理可证明为中断的工作区；若当前内核有活动 bundle，
-  自动核对并加载。
+- `_main`：先取消旧版本安排的延迟卸载，再恢复任务快照；若当前内核有活动
+  bundle，自动核对并加载。
 - `_unload`：取消仍由插件持有的子进程并等待清理；不删除模块文件，不移除
   builder cache，不把更新/Loader 重启误判为卸载。
-- `_uninstall`：停止任务，卸载能证明归属的模块，删除所有模块 bundle、任务、
-  cache 和受管 builder image。未知或外来同名模块只记录明确错误，不强制删除。
+- Decky Loader 在真正卸载和版本更新时都会调用旧版本 `_uninstall`，因此钩子
+  不能立即删除。它只安排一个 15 秒后执行的一次性清理进程；新版本 `_main`
+  会立即取消该事务。真正卸载时没有替代版本启动，事务才卸载受管模块并删除
+  bundle、任务、cache 和受管 builder image。它不是 systemd 服务，也不常驻。
+- 未知或外来同名模块会阻止清理并留下日志和收据，不会被强制删除。
 
 ## 暂不实现
 
@@ -103,4 +106,3 @@ DECKY_PLUGIN_RUNTIME_DIR/
 - 手柄、震动、音频和麦克风调节；
 - 独立 updater 或后台服务；
 - Stable/Stage 8 宣称。当前插件包明确是 Stage 7 开发测试产品。
-

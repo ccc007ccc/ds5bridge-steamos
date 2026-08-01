@@ -1,0 +1,11 @@
+{
+  "name": "DS5Bridge",
+  "author": "ccc007ccc",
+  "flags": ["root"],
+  "api_version": 1,
+  "publish": {
+    "tags": ["controller", "SteamOS", "kernel-module"],
+    "description": "Builds and manages the DS5Bridge kernel modules locally for the current SteamOS kernel.",
+    "image": ""
+  }
+}

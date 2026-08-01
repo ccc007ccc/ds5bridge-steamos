@@ -39,8 +39,9 @@ Decky Loader 加载插件后，后端读取活动收据：
 ## 从 Decky 卸载
 
 用户只从 Decky Loader 的插件管理页卸载。Loader 先调用 `_unload`，再调用
-`_uninstall`。卸载钩子会卸载受管模块，并额外删除 builder image/cache、bundle、
-任务和状态目录，然后 Loader 删除插件文件。插件内部不提供“卸载自己”按钮。
+`_uninstall`。因为 Loader 更新插件时也使用这条路径，旧版本会安排 15 秒延迟
+清理：若新版本启动，它立即取消；若确实卸载，清理事务会卸载受管模块，并删除
+builder image/cache、bundle、任务和状态目录。插件内部不提供“卸载自己”按钮。
 
 ## 失败表现
 
@@ -53,4 +54,3 @@ Decky Loader 加载插件后，后端读取活动收据：
 - “重试”或“删除损坏文件”这样的下一步。
 
 网络中断只影响首次 builder 和 headers 准备，不会删除已经工作的旧模块。
-
