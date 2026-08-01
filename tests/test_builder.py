@@ -32,6 +32,23 @@ class InspectRunner:
         )
 
 
+class OwnedImagesRunner:
+    def __init__(self, images: list[str]) -> None:
+        self.images = images
+        self.removed: list[str] = []
+        self.list_arguments: list[str] | None = None
+
+    async def run(self, arguments: list[str], **__: object) -> CommandResult:
+        operation = arguments[arguments.index("image") + 1]
+        if operation == "list":
+            self.list_arguments = arguments
+            return CommandResult("".join(f"{image}\n" for image in self.images), "")
+        if operation == "rm":
+            self.removed.append(arguments[-1])
+            return CommandResult("", "")
+        raise AssertionError(arguments)
+
+
 class InvalidPayload:
     def resolve(self, _: HostFacts) -> object:
         return object()
@@ -56,6 +73,24 @@ class BuilderTests(unittest.TestCase):
 
 
 class BuilderInspectTests(unittest.IsolatedAsyncioTestCase):
+    @staticmethod
+    def host() -> HostFacts:
+        return HostFacts(
+            architecture="x86_64",
+            kernel_release="test",
+            kernel_package="linux-test",
+            kernel_version="1-1",
+            headers_package="linux-test-headers",
+            headers_version="1-1",
+            repository_suffix="test",
+            build_user="deck",
+            build_uid=os.getuid(),
+            build_gid=os.getgid(),
+            build_home="/tmp",
+            runtime_dir="/tmp",
+            commands=CommandPaths(),
+        )
+
     async def test_builder_uses_descriptor_revision_not_kernel_source_revision(self) -> None:
         payload = SimpleNamespace(
             pin={
@@ -75,24 +110,7 @@ class BuilderInspectTests(unittest.IsolatedAsyncioTestCase):
             SimpleNamespace(),
             SimpleNamespace(),
         )
-        account_uid = os.getuid()
-        account_gid = os.getgid()
-        host = HostFacts(
-            architecture="x86_64",
-            kernel_release="test",
-            kernel_package="linux-test",
-            kernel_version="1-1",
-            headers_package="linux-test-headers",
-            headers_version="1-1",
-            repository_suffix="test",
-            build_user="deck",
-            build_uid=account_uid,
-            build_gid=account_gid,
-            build_home="/tmp",
-            runtime_dir="/tmp",
-            commands=CommandPaths(),
-        )
-        inspected = await builder._inspect_builder(host)
+        inspected = await builder._inspect_builder(self.host())
         self.assertEqual(
             inspected,
             (
@@ -104,6 +122,50 @@ class BuilderInspectTests(unittest.IsolatedAsyncioTestCase):
                 },
             ),
         )
+
+    async def test_stale_builder_cleanup_keeps_only_the_current_image(self) -> None:
+        current = f"sha256:{'a' * 64}"
+        stale = f"sha256:{'b' * 64}"
+        runner = OwnedImagesRunner([current, stale, stale])
+        messages: list[str] = []
+        builder = LocalBuilder(
+            Path("/tmp/runtime"),
+            SimpleNamespace(),
+            runner,
+            SimpleNamespace(log=messages.append),
+            SimpleNamespace(),
+            SimpleNamespace(),
+        )
+
+        await builder._remove_owned_builder_images(self.host(), keep=current, strict=False)
+
+        self.assertEqual(runner.removed, [stale])
+        self.assertIsNotNone(runner.list_arguments)
+        self.assertIn("label=org.ds5bridge.local-build-provider=steamos", runner.list_arguments)
+        self.assertIn("reference=localhost/ds5bridge-steamos-builder:*", runner.list_arguments)
+
+    async def test_decky_cleanup_removes_all_owned_builder_images_and_cache(self) -> None:
+        first = f"sha256:{'a' * 64}"
+        second = f"sha256:{'b' * 64}"
+        runner = OwnedImagesRunner([first, second])
+        with tempfile.TemporaryDirectory() as temporary:
+            runtime = Path(temporary) / "runtime"
+            archive = runtime / "cache/builder/builder.tar.zst"
+            archive.parent.mkdir(parents=True)
+            archive.write_bytes(b"builder")
+            builder = LocalBuilder(
+                runtime,
+                SimpleNamespace(builder_archive=archive),
+                runner,
+                SimpleNamespace(log=lambda _: None),
+                SimpleNamespace(),
+                SimpleNamespace(),
+            )
+
+            await builder.remove_builder(self.host())
+
+            self.assertEqual(runner.removed, [first, second])
+            self.assertFalse((runtime / "cache").exists())
 
     async def test_cleanup_does_not_hide_the_failed_build_stage(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -120,21 +182,7 @@ class BuilderInspectTests(unittest.IsolatedAsyncioTestCase):
             task_id = task.begin("build_validate", BUILD_STAGES, "开始")
             with self.assertRaisesRegex(PluginError, "payload test failure"):
                 await builder.build_and_activate(
-                    HostFacts(
-                        architecture="x86_64",
-                        kernel_release="test",
-                        kernel_package="linux-test",
-                        kernel_version="1-1",
-                        headers_package="linux-test-headers",
-                        headers_version="1-1",
-                        repository_suffix="test",
-                        build_user="deck",
-                        build_uid=os.getuid(),
-                        build_gid=os.getgid(),
-                        build_home="/tmp",
-                        runtime_dir="/tmp",
-                        commands=CommandPaths(),
-                    ),
+                    self.host(),
                     task_id,
                 )
             self.assertEqual(task.snapshot["stage"], "verify_payload")

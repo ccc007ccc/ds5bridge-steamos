@@ -38,6 +38,8 @@ BUILD_STAGES = (
 
 HEADER_FILES = {"ds5bridge-steamos-headers.pkg.tar.zst", "headers.json"}
 MINIMUM_FREE_BYTES = 4 * 1024 * 1024 * 1024
+BUILDER_IMAGE_LABEL = "org.ds5bridge.local-build-provider=steamos"
+BUILDER_IMAGE_REFERENCE = "localhost/ds5bridge-steamos-builder:*"
 
 
 def normalize_image_id(value: object) -> str | None:
@@ -121,10 +123,57 @@ class LocalBuilder:
             raise PluginError("builder_image_conflict", "发现同名但不属于当前版本的 builder image")
         return image_id, labels
 
+    async def _owned_builder_images(self, host: HostFacts) -> list[str]:
+        result = await self.runner.run(
+            self._podman(
+                host,
+                "image",
+                "list",
+                "--filter",
+                f"label={BUILDER_IMAGE_LABEL}",
+                "--filter",
+                f"reference={BUILDER_IMAGE_REFERENCE}",
+                "--no-trunc",
+                "--format",
+                "{{.ID}}",
+            ),
+            environment=self._podman_environment(host),
+            timeout=30,
+        )
+        images: list[str] = []
+        for value in result.stdout.splitlines():
+            image_id = normalize_image_id(value.strip())
+            if image_id is None:
+                raise PluginError("invalid_builder_image", "无法解析受管 builder image 列表")
+            if image_id not in images:
+                images.append(image_id)
+        return images
+
+    async def _remove_owned_builder_images(
+        self,
+        host: HostFacts,
+        *,
+        keep: str | None = None,
+        strict: bool = True,
+    ) -> None:
+        for image_id in await self._owned_builder_images(host):
+            if image_id == keep:
+                continue
+            result = await self.runner.run(
+                self._podman(host, "image", "rm", image_id),
+                environment=self._podman_environment(host),
+                timeout=120,
+                log=self.task.log,
+                check=strict,
+            )
+            if result.returncode != 0:
+                self.task.log("旧 builder image 暂时无法清理")
+
     async def _load_builder(self, host: HostFacts) -> str:
         inspected = await self._inspect_builder(host)
         if inspected is not None:
             self.task.log("复用已校验的 SteamOS builder image")
+            await self._remove_owned_builder_images(host, keep=inspected[0], strict=False)
             return inspected[0]
         archive = self.payload.builder_archive
         with archive.open("rb") as handle:
@@ -138,6 +187,7 @@ class LocalBuilder:
         inspected = await self._inspect_builder(host)
         if inspected is None:
             raise PluginError("builder_load_failed", "builder image 导入后仍不可用")
+        await self._remove_owned_builder_images(host, keep=inspected[0], strict=False)
         return inspected[0]
 
     async def _fetch_headers(
@@ -312,7 +362,9 @@ class LocalBuilder:
             if sha256_file(self.payload.source_archive) != self.payload.pin["source"]["archive_sha256"]:
                 raise PluginError("invalid_payload", "固定内核源码校验失败")
 
-            self.task.stage("download_builder", "准备 SteamOS 编译环境（首次约 832 MB）")
+            builder_size = self.payload.pin["builder"]["archive_size"]
+            builder_mib = (builder_size + 1024**2 - 1) // 1024**2
+            self.task.stage("download_builder", f"准备 SteamOS 编译环境（首次约 {builder_mib} MiB）")
             downloaded = await ensure_download(
                 self.payload.builder_url,
                 self.payload.builder_archive,
@@ -389,14 +441,7 @@ class LocalBuilder:
                 self.task.stage(*failed_stage)
 
     async def remove_builder(self, host: HostFacts) -> None:
-        inspected = await self._inspect_builder(host)
-        if inspected is not None:
-            await self.runner.run(
-                self._podman(host, "image", "rm", inspected[0]),
-                environment=self._podman_environment(host),
-                timeout=120,
-                log=self.task.log,
-            )
+        await self._remove_owned_builder_images(host)
         if self.payload.builder_archive.exists():
             self.payload.builder_archive.unlink()
         cache_root = self.runtime_root / "cache"

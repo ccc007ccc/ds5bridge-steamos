@@ -2,24 +2,24 @@
   "schema": 1,
   "repository": "ccc007ccc/ds5bridge-kernel",
   "source": {
-    "release_tag": "kernel-local-build-source-0006",
-    "revision": "a8ecf40cd0ad5b9a423a19917f2776fa1577e5b2",
+    "release_tag": "kernel-local-build-source-0007",
+    "revision": "f07cdbeb66f2afa012840a4edb231ff6745f2b5d",
     "plan_file": "ds5bridge-local-build-plan.json",
-    "plan_sha256": "3c92ac80302960b0ab4eb702e97b99b28c2d62a50e30c686e53c783daef83718",
+    "plan_sha256": "84af8420604d3b0be695312fd61487aacdeaa1903e2b04ae049ee9d8cf33605e",
     "archive_file": "ds5bridge-kernel-source.tar.zst",
-    "archive_sha256": "c9c08520d572ccb5fc28b5164d62c3a006e7b95a8927813266f458d2ea411cca",
-    "archive_size": 130868
+    "archive_sha256": "31112ad33c09fb8712bc4c6fabfb90633689833252c7aa3a10cec0e995571253",
+    "archive_size": 131193
   },
   "builder": {
-    "release_tag": "kernel-local-build-builder-0003",
+    "release_tag": "kernel-local-build-builder-0004",
     "descriptor_file": "ds5bridge-steamos-builder.json",
-    "descriptor_sha256": "cdc3648d7e2fb71ba9594542e8e34d39ff29f3bbcd6bb62a473fb358580637b3",
+    "descriptor_sha256": "1812b793b09fa94038f7f206ebb626fc8d7ed6a40c6adc7c13062b4111b40b21",
     "archive_file": "ds5bridge-steamos-builder-x86_64.oci.tar.zst",
-    "archive_sha256": "866903adf289a6bb49a796ea64862908718c32840242edc0bb7fe06a375c0cc3",
-    "archive_size": 831903645,
-    "uncompressed_sha256": "d0b5d0b336b4044983530ee39f06cb6b1d4b19193cd27af4041e092826ca63cb",
-    "uncompressed_size": 838669824,
-    "image": "localhost/ds5bridge-steamos-builder:60aae0fc041f2dcd",
-    "context_sha256": "60aae0fc041f2dcd496f58463abb4b7de12f5a6f5e5c194234bc9dcdaa10f7b1"
+    "archive_sha256": "65c4d09b8b6241bad46051e720fe76fc202bcd32a6ebeed0ec6d12a0b92687c1",
+    "archive_size": 259511614,
+    "uncompressed_sha256": "2a6a48b75b4fcce40182ebacdee6f05d1feee659c7d3d6c635df055452e03edb",
+    "uncompressed_size": 262068224,
+    "image": "localhost/ds5bridge-steamos-builder:534064d14c6137ec",
+    "context_sha256": "534064d14c6137ec8933801cae576902adaa847a6f347a1d3ac7071462ab0b1b"
   }
 }
