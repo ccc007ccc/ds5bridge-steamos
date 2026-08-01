@@ -133,7 +133,7 @@ export function ControllerPage({ snapshot, busy, control, requestError }: Runtim
         ) : null}
       </DialogControlsSection>
       <DialogControlsSection>
-        <DialogControlsSectionHeader>输入与反馈</DialogControlsSectionHeader>
+        <DialogControlsSectionHeader>输入</DialogControlsSectionHeader>
         <DropdownItem
           label="USB 输入轮询"
           description="实时模式延迟最低；固定模式便于兼容或诊断。"
@@ -146,59 +146,21 @@ export function ControllerPage({ snapshot, busy, control, requestError }: Runtim
           onChange={(option) => void control("input.poll", { mode: option.data })}
         />
         {controller ? (
-          <>
-            <DeferredSlider
-              label="普通震动调整"
-              value={controller.rumble_intensity_adjustment}
-              min={controller.intensity_adjustment_min}
-              max={controller.intensity_adjustment_max}
-              step={controller.intensity_adjustment_step}
-              valueSuffix="%"
-              showValue
-              resetValue={0}
-              disabled={disabled}
-              onCommit={(value) => void control("controller.tuning", { rumble_intensity_adjustment: value })}
-            />
-            <DeferredSlider
-              label="HD 触觉调整"
-              value={controller.haptics_intensity_adjustment}
-              min={controller.intensity_adjustment_min}
-              max={controller.intensity_adjustment_max}
-              step={controller.intensity_adjustment_step}
-              valueSuffix="%"
-              showValue
-              resetValue={0}
-              disabled={disabled}
-              onCommit={(value) => void control("controller.tuning", { haptics_intensity_adjustment: value })}
-            />
-            <DeferredSlider
-              label="自适应扳机调整"
-              value={controller.trigger_intensity_adjustment}
-              min={controller.intensity_adjustment_min}
-              max={controller.intensity_adjustment_max}
-              step={controller.intensity_adjustment_step}
-              valueSuffix="%"
-              showValue
-              resetValue={0}
-              disabled={disabled}
-              onCommit={(value) => void control("controller.tuning", { trigger_intensity_adjustment: value })}
-            />
-            <DeferredSlider
-              label="无操作自动断开"
-              value={controller.idle_disconnect_minutes}
-              min={controller.idle_disconnect_min_minutes}
-              max={controller.idle_disconnect_max_minutes}
-              step={controller.idle_disconnect_step_minutes}
-              valueSuffix=" 分钟"
-              showValue
-              resetValue={0}
-              disabled={disabled}
-              onCommit={(value) => void control("controller.idle_disconnect", { minutes: value })}
-            />
-          </>
+          <DeferredSlider
+            label="无操作自动断开"
+            value={controller.idle_disconnect_minutes}
+            min={controller.idle_disconnect_min_minutes}
+            max={controller.idle_disconnect_max_minutes}
+            step={controller.idle_disconnect_step_minutes}
+            valueSuffix=" 分钟"
+            showValue
+            resetValue={0}
+            disabled={disabled}
+            onCommit={(value) => void control("controller.idle_disconnect", { minutes: value })}
+          />
         ) : null}
         <DialogButton disabled={disabled} onClick={() => void control("settings.reset", { scope: "input" })}>
-          恢复输入默认值
+          恢复输入与反馈默认值
         </DialogButton>
       </DialogControlsSection>
     </DialogBody>
@@ -237,13 +199,59 @@ function TrimSlider({
   );
 }
 
-export function AudioPage({ snapshot, busy, control, requestError }: RuntimePageProps) {
-  const status = snapshot.integration.runtime.status;
+export function AudioHapticsPage({ snapshot, busy, control, requestError }: RuntimePageProps) {
+  const runtime = snapshot.integration.runtime;
+  const status = runtime.status;
   const audio = status?.audio;
+  const controller = status?.controller;
   const disabled = busy || !audio || snapshot.integration.state !== "running";
+  const meter = status?.state === "bridged" && runtime.telemetry
+    ? Math.max(0, Math.min(100, runtime.telemetry.mic_level * 100))
+    : null;
   return (
     <DialogBody>
       <RuntimeUnavailable requestError={requestError} snapshot={snapshot} />
+      {controller ? (
+        <DialogControlsSection>
+          <DialogControlsSectionHeader>反馈强度</DialogControlsSectionHeader>
+          <DeferredSlider
+            label="普通震动调整"
+            value={controller.rumble_intensity_adjustment}
+            min={controller.intensity_adjustment_min}
+            max={controller.intensity_adjustment_max}
+            step={controller.intensity_adjustment_step}
+            valueSuffix="%"
+            showValue
+            resetValue={0}
+            disabled={disabled}
+            onCommit={(value) => void control("controller.tuning", { rumble_intensity_adjustment: value })}
+          />
+          <DeferredSlider
+            label="HD 触觉调整"
+            value={controller.haptics_intensity_adjustment}
+            min={controller.intensity_adjustment_min}
+            max={controller.intensity_adjustment_max}
+            step={controller.intensity_adjustment_step}
+            valueSuffix="%"
+            showValue
+            resetValue={0}
+            disabled={disabled}
+            onCommit={(value) => void control("controller.tuning", { haptics_intensity_adjustment: value })}
+          />
+          <DeferredSlider
+            label="自适应扳机调整"
+            value={controller.trigger_intensity_adjustment}
+            min={controller.intensity_adjustment_min}
+            max={controller.intensity_adjustment_max}
+            step={controller.intensity_adjustment_step}
+            valueSuffix="%"
+            showValue
+            resetValue={0}
+            disabled={disabled}
+            onCommit={(value) => void control("controller.tuning", { trigger_intensity_adjustment: value })}
+          />
+        </DialogControlsSection>
+      ) : null}
       <DialogControlsSection>
         <DialogControlsSectionHeader>声音与触觉</DialogControlsSectionHeader>
         <DropdownItem
@@ -300,43 +308,6 @@ export function AudioPage({ snapshot, busy, control, requestError }: RuntimePage
           </>
         ) : null}
       </DialogControlsSection>
-      {audio ? (
-        <DialogControlsSection>
-          <DialogControlsSectionHeader>声道校准</DialogControlsSectionHeader>
-          <TrimSlider label="扬声器左声道" field="speaker_left_mb" audio={audio} disabled={disabled} control={control} />
-          <TrimSlider label="扬声器右声道" field="speaker_right_mb" audio={audio} disabled={disabled} control={control} />
-          <TrimSlider label="触觉左声道" field="haptics_left_mb" audio={audio} disabled={disabled} control={control} />
-          <TrimSlider label="触觉右声道" field="haptics_right_mb" audio={audio} disabled={disabled} control={control} />
-        </DialogControlsSection>
-      ) : null}
-      <DialogControlsSection>
-        <DialogControlsSectionHeader>测试与重置</DialogControlsSectionHeader>
-        <Focusable style={{ display: "flex", flexWrap: "wrap", gap: "12px" }}>
-          <DialogButton disabled={disabled || status?.state !== "bridged"} onClick={() => void control("audio.test", { tone: true, tone_ms: 3000 })}>
-            播放提示音
-          </DialogButton>
-          <DialogButton disabled={disabled || status?.state !== "bridged"} onClick={() => void control("audio.test", { tone: true, tone_ms: 3000, rumble: true, rumble_ms: 1000 })}>
-            提示音与震动
-          </DialogButton>
-          <DialogButton disabled={disabled} onClick={() => void control("settings.reset", { scope: "audio" })}>
-            恢复音频默认值
-          </DialogButton>
-        </Focusable>
-      </DialogControlsSection>
-    </DialogBody>
-  );
-}
-
-export function MicrophonePage({ snapshot, busy, control, requestError }: RuntimePageProps) {
-  const runtime = snapshot.integration.runtime;
-  const audio = runtime.status?.audio;
-  const disabled = busy || !audio || snapshot.integration.state !== "running";
-  const meter = runtime.status?.state === "bridged" && runtime.telemetry
-    ? Math.max(0, Math.min(100, runtime.telemetry.mic_level * 100))
-    : null;
-  return (
-    <DialogBody>
-      <RuntimeUnavailable requestError={requestError} snapshot={snapshot} />
       <DialogControlsSection>
         <DialogControlsSectionHeader>麦克风</DialogControlsSectionHeader>
         <ToggleField
@@ -355,13 +326,34 @@ export function MicrophonePage({ snapshot, busy, control, requestError }: Runtim
           selectedOption={audio?.microphone_source ?? "auto"}
           onChange={(option) => void control("audio.set", { microphone_source: option.data })}
         />
-        {audio ? (
-          <TrimSlider label="麦克风校准" field="microphone_mb" audio={audio} disabled={disabled} control={control} />
-        ) : null}
         <Field label="实时电平">{meter === null ? "暂无数据" : `${meter.toFixed(1)}%`}</Field>
-        {runtime.telemetry && runtime.status?.state === "bridged" ? (
+        {runtime.telemetry && status?.state === "bridged" ? (
           <Field label="最近解码帧">{runtime.telemetry.mic_decoded}</Field>
         ) : null}
+      </DialogControlsSection>
+      {audio ? (
+        <DialogControlsSection>
+          <DialogControlsSectionHeader>声道校准</DialogControlsSectionHeader>
+          <TrimSlider label="扬声器左声道" field="speaker_left_mb" audio={audio} disabled={disabled} control={control} />
+          <TrimSlider label="扬声器右声道" field="speaker_right_mb" audio={audio} disabled={disabled} control={control} />
+          <TrimSlider label="触觉左声道" field="haptics_left_mb" audio={audio} disabled={disabled} control={control} />
+          <TrimSlider label="触觉右声道" field="haptics_right_mb" audio={audio} disabled={disabled} control={control} />
+          <TrimSlider label="麦克风" field="microphone_mb" audio={audio} disabled={disabled} control={control} />
+        </DialogControlsSection>
+      ) : null}
+      <DialogControlsSection>
+        <DialogControlsSectionHeader>测试与重置</DialogControlsSectionHeader>
+        <Focusable style={{ display: "flex", flexWrap: "wrap", gap: "12px" }}>
+          <DialogButton disabled={disabled || status?.state !== "bridged"} onClick={() => void control("audio.test", { tone: true, tone_ms: 3000 })}>
+            播放提示音
+          </DialogButton>
+          <DialogButton disabled={disabled || status?.state !== "bridged"} onClick={() => void control("audio.test", { tone: true, tone_ms: 3000, rumble: true, rumble_ms: 1000 })}>
+            提示音与震动
+          </DialogButton>
+          <DialogButton disabled={disabled} onClick={() => void control("settings.reset", { scope: "audio" })}>
+            恢复音频默认值
+          </DialogButton>
+        </Focusable>
       </DialogControlsSection>
     </DialogBody>
   );
