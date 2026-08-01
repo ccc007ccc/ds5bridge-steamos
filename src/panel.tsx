@@ -5,7 +5,6 @@ import {
   Focusable,
   PanelSection,
   PanelSectionRow,
-  ProgressBarWithInfo,
   SteamSpinner,
   showModal,
 } from "@decky/ui";
@@ -68,22 +67,47 @@ function TaskView({ task }: { task: TaskSnapshot }) {
       ? "success"
       : "normal";
   const stage = stageLabel(task.stage);
-  const stageText = task.stage_total > 0
-    ? `${stage} · ${task.stage_index}/${task.stage_total}`
-    : stage;
+  const percent = taskPercent(task);
+  const headline = task.status === "succeeded"
+    ? "操作已完成"
+    : task.status === "failed"
+      ? `失败于：${stage}`
+      : task.status === "interrupted"
+        ? `中断于：${stage}`
+        : stage;
+  const count = task.stage_total > 0
+    ? `${task.status === "succeeded" ? task.stage_total : task.stage_index}/${task.stage_total}`
+    : null;
+  const message = task.status === "succeeded"
+    ? task.kind === "delete_modules" ? "模块文件已删除" : "模块已构建并加载"
+    : task.message;
   return (
     <PanelSection title="任务进度">
       <PanelSectionRow>
         <div className="ds5s-progress" role="status">
-          <ProgressBarWithInfo
-            bottomSeparator="none"
-            focusable={false}
-            nProgress={taskPercent(task)}
-            sOperationText={stageText}
-            sTimeRemaining={`已耗时 ${formatElapsed(task.started_at, now)}`}
-          />
+          <div className="ds5s-task-heading">
+            <span className="ds5s-task-stage">{headline}</span>
+            {count ? <span className="ds5s-task-count">{count}</span> : null}
+          </div>
+          <div
+            aria-label={headline}
+            aria-valuemax={100}
+            aria-valuemin={0}
+            aria-valuenow={percent}
+            className="ds5s-progress-track"
+            role="progressbar"
+          >
+            <div
+              className={`ds5s-progress-fill${statusTone === "error" ? " ds5s-progress-fill--error" : statusTone === "success" ? " ds5s-progress-fill--success" : ""}`}
+              style={{ width: `${percent}%` }}
+            />
+          </div>
+          <div className="ds5s-task-meta">
+            <span>{percent}%</span>
+            <span>已耗时 {formatElapsed(task.started_at, now)}</span>
+          </div>
           <div className={`ds5s-notice${statusTone === "error" ? " ds5s-notice--error" : statusTone === "success" ? " ds5s-notice--success" : ""}`}>
-            {task.message}
+            {message}
             {task.error_code ? <div className="ds5s-helper">错误代码：{task.error_code}</div> : null}
           </div>
           {task.bytes_done !== null && task.bytes_total !== null ? (
@@ -94,9 +118,12 @@ function TaskView({ task }: { task: TaskSnapshot }) {
           {task.log.length > 0 ? (
             <>
               <ButtonItem
-                label={logsOpen ? "收起日志" : `展开日志（${task.log.length}）`}
+                bottomSeparator="none"
+                layout="below"
                 onClick={() => setLogsOpen((value) => !value)}
-              />
+              >
+                {logsOpen ? "收起日志" : `展开日志（${task.log.length}）`}
+              </ButtonItem>
               {logsOpen ? (
                 <Focusable className="ds5s-log" tabIndex={0}>
                   {task.log.map((line, index) => (
@@ -116,7 +143,6 @@ function TaskView({ task }: { task: TaskSnapshot }) {
 
 interface PrimaryAction {
   label: string;
-  description: string;
   route: "start_local_build" | "load_modules";
   icon: ReactElement;
 }
@@ -126,28 +152,24 @@ function primaryAction(module: ModuleSnapshot): PrimaryAction | null {
     case "missing":
       return {
         label: "本地构建并启用",
-        description: "首次需要下载约 832 MiB 的 SteamOS 编译环境；之后会复用缓存。",
         route: "start_local_build",
         icon: <FaDownload aria-hidden="true" />,
       };
     case "kernel_mismatch":
       return {
         label: "为当前内核重新构建",
-        description: "保留旧模块，先构建并验证新版本，成功后再切换。",
         route: "start_local_build",
         icon: <FaSyncAlt aria-hidden="true" />,
       };
     case "ready":
       return {
         label: "加载模块",
-        description: "加载已经为当前完整内核验证过的模块。",
         route: "load_modules",
         icon: <FaPlay aria-hidden="true" />,
       };
     case "loaded":
       return {
         label: module.update_available ? "构建并更新模块" : "重新构建并更新",
-        description: "新模块完整构建并验证成功后才替换当前版本，失败会保留旧版本。",
         route: "start_local_build",
         icon: <FaSyncAlt aria-hidden="true" />,
       };
@@ -171,9 +193,9 @@ function StatusView({ snapshot }: { snapshot: Snapshot }) {
         <Field label="模块源码">
           <span className="ds5s-value">{shortRevision(module.source_revision)}</span>
         </Field>
-        <div className="ds5s-notice">
-          当前为 Stage 7 开发测试版。普通本地构建只执行自动校验，不要求用户运行项目资格测试。
-        </div>
+        <Field label="开发阶段">
+          <span className="ds5s-value">Stage 7</span>
+        </Field>
       </PanelSectionRow>
     </PanelSection>
   );
@@ -211,28 +233,29 @@ export function Panel() {
         <PanelSectionRow>
           {action ? (
             <ButtonItem
-              label={action.label}
-              description={action.description}
-              icon={action.icon}
+              bottomSeparator="none"
               disabled={busy || Boolean(snapshot.error)}
+              icon={action.icon}
+              layout="below"
               onClick={() => void invoke(action.route)}
-            />
+            >
+              {action.label}
+            </ButtonItem>
           ) : null}
           {snapshot.module.installed ? (
             <ButtonItem
-              label={<span className="ds5s-danger">删除模块文件</span>}
-              description="卸载受管模块并删除所有 bundle；保留编译环境缓存。"
-              icon={<FaTrash aria-hidden="true" />}
+              bottomSeparator="none"
               disabled={busy}
+              icon={<FaTrash aria-hidden="true" />}
+              layout="below"
               onClick={() => {
                 void confirmDelete().then((confirmed) => {
                   if (confirmed) void invoke("delete_modules");
                 });
               }}
-            />
-          ) : null}
-          {!action && !snapshot.module.installed && !backendError ? (
-            <div className="ds5s-helper">当前没有可执行的模块操作。</div>
+            >
+              <span className="ds5s-danger">删除模块文件</span>
+            </ButtonItem>
           ) : null}
         </PanelSectionRow>
       </PanelSection>
