@@ -21,6 +21,7 @@ import {
   taskPercent,
 } from "./format";
 import type { ModuleSnapshot, Snapshot, TaskSnapshot } from "./types";
+import { installStyles } from "./styles";
 import { useSnapshot } from "./useSnapshot";
 
 function confirmDelete(): Promise<boolean> {
@@ -202,6 +203,7 @@ function StatusView({ snapshot }: { snapshot: Snapshot }) {
 }
 
 export function Panel() {
+  useEffect(() => installStyles(), []);
   const { snapshot, requestError, pending, invoke } = useSnapshot();
   if (!snapshot) {
     return (
@@ -235,18 +237,19 @@ export function Panel() {
             <ButtonItem
               bottomSeparator="none"
               disabled={busy || Boolean(snapshot.error)}
-              icon={action.icon}
               layout="below"
               onClick={() => void invoke(action.route)}
             >
-              {action.label}
+              <span className="ds5s-button-content">
+                {action.icon}
+                <span>{action.label}</span>
+              </span>
             </ButtonItem>
           ) : null}
           {snapshot.module.installed ? (
             <ButtonItem
               bottomSeparator="none"
               disabled={busy}
-              icon={<FaTrash aria-hidden="true" />}
               layout="below"
               onClick={() => {
                 void confirmDelete().then((confirmed) => {
@@ -254,7 +257,10 @@ export function Panel() {
                 });
               }}
             >
-              <span className="ds5s-danger">删除模块文件</span>
+              <span className="ds5s-button-content ds5s-danger">
+                <FaTrash aria-hidden="true" />
+                <span>删除模块文件</span>
+              </span>
             </ButtonItem>
           ) : null}
         </PanelSectionRow>
