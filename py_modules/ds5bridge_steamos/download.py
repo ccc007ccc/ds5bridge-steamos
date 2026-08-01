@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import os
+import ssl
+import stat
 import time
 import urllib.error
 import urllib.request
@@ -11,6 +13,46 @@ from typing import Callable
 
 from .errors import PluginError
 from .storage import ensure_directory
+
+SYSTEM_CA_BUNDLES = (
+    Path("/etc/ca-certificates/extracted/tls-ca-bundle.pem"),
+    Path("/etc/ssl/cert.pem"),
+    Path("/etc/ssl/certs/ca-certificates.crt"),
+)
+
+
+def _tls_context(
+    candidates: tuple[Path, ...] = SYSTEM_CA_BUNDLES,
+    trusted_uid: int = 0,
+) -> ssl.SSLContext:
+    for candidate in candidates:
+        try:
+            original = candidate.lstat()
+            resolved = candidate.resolve(strict=True)
+            metadata = resolved.stat()
+        except FileNotFoundError:
+            continue
+        except OSError as error:
+            raise PluginError(
+                "tls_ca_invalid",
+                "无法读取 SteamOS 系统 CA 证书",
+                str(error),
+            ) from error
+        if stat.S_ISLNK(original.st_mode) and original.st_uid != trusted_uid:
+            raise PluginError("tls_ca_invalid", "SteamOS 系统 CA 链接所有者无效")
+        if (
+            not stat.S_ISREG(metadata.st_mode)
+            or metadata.st_uid != trusted_uid
+            or metadata.st_mode & 0o022
+            or metadata.st_size <= 0
+            or metadata.st_size > 4 * 1024 * 1024
+        ):
+            raise PluginError("tls_ca_invalid", "SteamOS 系统 CA 证书文件不可信")
+        try:
+            return ssl.create_default_context(cafile=str(resolved))
+        except (OSError, ssl.SSLError) as error:
+            raise PluginError("tls_ca_invalid", "无法载入 SteamOS 系统 CA 证书", str(error)) from error
+    raise PluginError("tls_ca_missing", "找不到 SteamOS 系统 CA 证书")
 
 
 def _sha256(path: Path) -> str:
@@ -32,13 +74,14 @@ def _download(
     if existing > expected_size:
         partial.unlink()
         existing = 0
+    context = _tls_context()
 
     def open_response(offset: int):
         headers = {"User-Agent": "ds5bridge-steamos/1"}
         if offset:
             headers["Range"] = f"bytes={offset}-"
         request = urllib.request.Request(url, headers=headers)
-        return urllib.request.urlopen(request, timeout=120)
+        return urllib.request.urlopen(request, timeout=120, context=context)
 
     try:
         response = open_response(existing)

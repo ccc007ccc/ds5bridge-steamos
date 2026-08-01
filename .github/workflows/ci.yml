@@ -45,12 +45,12 @@ jobs:
         run: |
           set -euo pipefail
           pnpm package
-          python3 -m zipfile --test out/ds5bridge-steamos-0.1.0.zip
+          python3 -m zipfile --test out/ds5bridge-steamos-0.1.1.zip
 
       - name: Upload test package
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: ds5bridge-steamos
-          path: out/ds5bridge-steamos-0.1.0.zip
+          path: out/ds5bridge-steamos-0.1.1.zip
           if-no-files-found: error
           retention-days: 7
