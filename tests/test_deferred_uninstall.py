@@ -18,15 +18,36 @@ from ds5bridge_steamos.modules import ModuleLifecycle
 from ds5bridge_steamos.platform import CommandPaths
 
 
-REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
+PAYLOAD_FILES = (
+    "ds5bridge-kernel-source.tar.zst",
+    "ds5bridge-local-build-plan.json",
+    "ds5bridge-steamos-builder.json",
+)
+
+
+def create_plugin_fixture(root: Path) -> Path:
+    plugin = root / "plugin"
+    package = plugin / "py_modules/ds5bridge_steamos"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    config = plugin / "config"
+    config.mkdir()
+    (config / "kernel-source.json").write_text("{}", encoding="utf-8")
+    payload = plugin / "payload/kernel"
+    payload.mkdir(parents=True)
+    for name in PAYLOAD_FILES:
+        (payload / name).write_bytes(b"test fixture")
+    return plugin
 
 
 class DeferredUninstallTests(unittest.IsolatedAsyncioTestCase):
     async def test_plugin_update_cancels_staged_cleanup(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
-            runtime = Path(temporary) / "runtime"
+            root = Path(temporary)
+            plugin = create_plugin_fixture(root)
+            runtime = root / "runtime"
             token = schedule_cleanup(
-                REPOSITORY_ROOT,
+                plugin,
                 runtime,
                 None,
                 "deck",
@@ -54,12 +75,13 @@ class DeferredUninstallTests(unittest.IsolatedAsyncioTestCase):
     async def test_true_uninstall_runs_cleanup_after_the_grace_period(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
+            plugin = create_plugin_fixture(root)
             runtime = root / "runtime"
             settings = root / "settings"
             settings.mkdir()
             (settings / "value.json").write_text("{}", encoding="utf-8")
             token = schedule_cleanup(
-                REPOSITORY_ROOT,
+                plugin,
                 runtime,
                 settings,
                 "deck",
@@ -72,6 +94,10 @@ class DeferredUninstallTests(unittest.IsolatedAsyncioTestCase):
                 patch(
                     "ds5bridge_steamos.deferred_uninstall.probe_host",
                     return_value=host,
+                ),
+                patch(
+                    "ds5bridge_steamos.deferred_uninstall.KernelPayload.load",
+                    return_value=SimpleNamespace(),
                 ),
                 patch.object(ModuleLifecycle, "delete_modules", new=AsyncMock()) as delete_modules,
                 patch.object(LocalBuilder, "remove_builder", new=AsyncMock()) as remove_builder,
