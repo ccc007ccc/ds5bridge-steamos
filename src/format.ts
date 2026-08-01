@@ -49,6 +49,12 @@ export function taskPercent(task: TaskSnapshot): number {
   return Math.min(100, Math.round((completed / task.stage_total) * 100));
 }
 
+export function taskElapsedEnd(task: TaskSnapshot, now = Date.now()): number {
+  if (task.status === "running") return now;
+  const updated = Date.parse(task.updated_at);
+  return Number.isFinite(updated) ? updated : now;
+}
+
 export function moduleStateLabel(module: ModuleSnapshot): string {
   switch (module.state) {
     case "missing":

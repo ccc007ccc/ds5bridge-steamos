@@ -9,6 +9,7 @@ The first release deliberately has a narrow scope:
 - SteamOS only;
 - local kernel-module builds only;
 - persistent, recoverable task progress;
+- state-driven Quick Access status with a full-screen advanced interface;
 - transactional install and update;
 - explicit module-file deletion;
 - complete `_uninstall` cleanup through Decky Loader.
@@ -42,7 +43,7 @@ distrobox enter dev -- bash -lc '
 ```
 
 `pnpm package` verifies and stages the pinned kernel source payload, builds the
-Decky frontend, and writes `out/ds5bridge-steamos-0.1.4.zip`. Ordinary tests and
+Decky frontend, and writes `out/ds5bridge-steamos-0.1.5.zip`. Ordinary tests and
 the manual local-build integration test never load or unload host modules.
 
 To exercise the real SteamOS builder without loading modules:

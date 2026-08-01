@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { formatElapsed, stageLabel, taskPercent } from "../../src/format";
+import { formatElapsed, stageLabel, taskElapsedEnd, taskPercent } from "../../src/format";
 import type { TaskSnapshot } from "../../src/types";
 
 function task(overrides: Partial<TaskSnapshot>): TaskSnapshot {
@@ -36,5 +36,16 @@ describe("task presentation", () => {
   it("formats elapsed time without estimating completion", () => {
     expect(formatElapsed("2026-08-01T00:00:00Z", Date.parse("2026-08-01T00:01:05Z")))
       .toBe("1 分 5 秒");
+  });
+
+  it("stops elapsed time at the terminal task update", () => {
+    const finished = task({
+      status: "succeeded",
+      updated_at: "2026-08-01T00:01:05Z",
+    });
+    expect(taskElapsedEnd(finished, Date.parse("2026-08-01T02:00:00Z")))
+      .toBe(Date.parse("2026-08-01T00:01:05Z"));
+    expect(taskElapsedEnd(task({}), Date.parse("2026-08-01T02:00:00Z")))
+      .toBe(Date.parse("2026-08-01T02:00:00Z"));
   });
 });
