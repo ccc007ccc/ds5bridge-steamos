@@ -1,23 +1,27 @@
 # DS5Bridge for SteamOS
 
 `ds5bridge-steamos` is the SteamOS downstream product for DS5Bridge. It is a
-root Decky Loader plugin that prepares the kernel modules locally, loads them,
-and removes every owned module artifact when Decky uninstalls the plugin.
+root Decky Loader plugin that builds the kernel modules locally, supervises the
+bundled runtime and BlueZ hook, and exposes the complete runtime control surface.
 
-The first release deliberately has a narrow scope:
+The current Stage 7 test release deliberately has a narrow platform scope:
 
 - SteamOS only;
 - local kernel-module builds only;
 - persistent, recoverable task progress;
 - state-driven Quick Access status with a full-screen advanced interface;
+- one transactional switch for modules, the BlueZ hook and runtime;
+- controller, feedback, audio and microphone controls from protocol 18;
 - transactional install and update;
 - explicit module-file deletion;
 - complete `_uninstall` cleanup through Decky Loader.
 
 There is no DS5Bridge systemd service and no separately updated backend. Decky
-loads the Python backend, and every executable or source payload belongs to the
-plugin package. Prebuilt module downloads and controller/audio settings are out
-of scope until the local-build lifecycle is reliable.
+loads the Python backend and directly supervises the foreground runtime. The
+only systemd integration is an ephemeral `/run` drop-in for SteamOS's existing
+`bluetooth.service`, because an `LD_PRELOAD` hook must be present when BlueZ
+starts. Every executable and source payload belongs to the same plugin package.
+Prebuilt module downloads remain out of scope.
 
 The authoritative design is documented in:
 
@@ -42,8 +46,8 @@ distrobox enter dev -- bash -lc '
 '
 ```
 
-`pnpm package` verifies and stages the pinned kernel source payload, builds the
-Decky frontend, and writes `out/ds5bridge-steamos-0.1.5.zip`. Ordinary tests and
+`pnpm package` verifies and stages the pinned kernel and runtime payloads, builds
+the Decky frontend, and writes `out/ds5bridge-steamos-0.2.0.zip`. Ordinary tests and
 the manual local-build integration test never load or unload host modules.
 
 To exercise the real SteamOS builder without loading modules:

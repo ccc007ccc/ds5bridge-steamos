@@ -1,0 +1,219 @@
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+from ds5bridge_steamos.errors import PluginError
+from ds5bridge_steamos.integration import (
+    BridgeIntegration,
+    HOOK_MARKER,
+    IntegrationPaths,
+    UDEV_RULE,
+    WIREPLUMBER_RULE,
+)
+from ds5bridge_steamos.platform import CommandPaths
+from ds5bridge_steamos.runner import CommandResult
+from ds5bridge_steamos.runtime import sha256_file
+
+
+class FakeRunner:
+    def __init__(self, bluetooth_pid: int = 4242) -> None:
+        self.bluetooth_pid = bluetooth_pid
+        self.calls: list[list[str]] = []
+
+    async def run(
+        self,
+        arguments: list[str],
+        **_: object,
+    ) -> CommandResult:
+        self.calls.append(arguments)
+        if "show" in arguments and "MainPID" in " ".join(arguments):
+            return CommandResult(f"{self.bluetooth_pid}\n", "")
+        return CommandResult("", "", 0)
+
+
+class FakeLifecycle:
+    def __init__(self) -> None:
+        self.events: list[str] = []
+
+    async def load(self, _: Path, __: dict[str, object]) -> None:
+        self.events.append("load")
+
+    async def unload_managed(self) -> None:
+        self.events.append("unload")
+
+
+class FakeStore:
+    def __init__(self, bundle: Path) -> None:
+        self.bundle = bundle
+
+    def active(self) -> tuple[Path, dict[str, object]]:
+        return self.bundle, {"kernel_release": "test-kernel"}
+
+
+class FakeRuntime:
+    def __init__(self, fail_start: bool = False) -> None:
+        self.running = False
+        self.fail_start = fail_start
+        self.events: list[str] = []
+
+    async def start(self) -> dict[str, object]:
+        self.events.append("start")
+        if self.fail_start:
+            raise PluginError("runtime_start_failed", "runtime failed")
+        self.running = True
+        return {"state": "no_controller"}
+
+    async def stop(self) -> None:
+        self.events.append("stop")
+        self.running = False
+
+    async def request(self, _: str) -> dict[str, object]:
+        self.events.append("status")
+        return {"state": "no_controller"}
+
+    async def control(self, _: str, __: dict[str, object]) -> dict[str, object]:
+        return {}
+
+    def snapshot(self) -> dict[str, object]:
+        return {
+            "state": "running" if self.running else "stopped",
+            "version": "test",
+            "protocol_version": 18,
+            "pid": None,
+            "status": None,
+            "telemetry": None,
+            "error": None,
+            "log": [],
+        }
+
+
+class FakePayload:
+    version = "test"
+
+    def __init__(self, root: Path) -> None:
+        self.hook = root / "payload-hook.so"
+        self.hook.write_bytes(b"hook")
+        self._digest = sha256_file(self.hook)
+
+    def validate(self) -> None:
+        return
+
+    def descriptor(self, relative: str) -> dict[str, object]:
+        if relative != "lib/libds5bridge_bluez_hook.so":
+            raise AssertionError(relative)
+        return {"sha256": self._digest}
+
+
+def fixture(root: Path, *, fail_start: bool = False) -> tuple[BridgeIntegration, FakeRunner, FakeLifecycle, FakeRuntime]:
+    paths = IntegrationPaths(
+        run_root=root / "run/ds5bridge-steamos",
+        state_root=root / "var/lib/ds5bridge-steamos",
+        systemd_dropin=root / "run/systemd/bluetooth.service.d/90-ds5bridge-steamos.conf",
+        udev_rule=root / "run/udev/90-ds5bridge-steamos.rules",
+        wireplumber_rule=root / "etc/wireplumber/90-ds5bridge-steamos.conf",
+        legacy_service=root / "etc/systemd/ds5bridge.service",
+        legacy_hook=root / "etc/systemd/bluetooth.service.d/50-ds5bridge-hook.conf",
+        legacy_wireplumber=root / "etc/wireplumber/90-ds5bridge-usb-audio.conf",
+        proc_root=root / "proc",
+    )
+    hook_path = paths.run_root / "hook/libds5bridge_bluez_hook.so"
+    maps = paths.proc_root / "4242/maps"
+    maps.parent.mkdir(parents=True)
+    maps.write_text(f"7f000000-7f001000 r--p 0 00:00 0 {hook_path}\n", encoding="utf-8")
+    commands = CommandPaths(**{
+        name: Path(f"/test/{name}") for name in CommandPaths.__dataclass_fields__
+    })
+    host = SimpleNamespace(
+        kernel_release="test-kernel",
+        commands=commands,
+        build_uid=1000,
+        build_gid=1000,
+        build_home="/home/deck",
+        runtime_dir="/run/user/1000",
+    )
+    runner = FakeRunner()
+    lifecycle = FakeLifecycle()
+    bundle = root / "bundle"
+    bundle.mkdir()
+    integration = BridgeIntegration(
+        host,
+        FakePayload(root),  # type: ignore[arg-type]
+        FakeStore(bundle),  # type: ignore[arg-type]
+        lifecycle,  # type: ignore[arg-type]
+        runner,  # type: ignore[arg-type]
+        paths,
+    )
+    runtime = FakeRuntime(fail_start)
+    integration.runtime = runtime  # type: ignore[assignment]
+    return integration, runner, lifecycle, runtime
+
+
+class IntegrationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_enable_and_disable_own_the_whole_runtime_lifecycle(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            integration, runner, lifecycle, runtime = fixture(Path(temporary))
+
+            await integration.enable()
+
+            self.assertEqual(integration.state, "running")
+            self.assertEqual(lifecycle.events, ["load"])
+            self.assertEqual(runtime.events, ["start", "status"])
+            self.assertTrue(integration.paths.systemd_dropin.is_file())
+            self.assertEqual(integration.paths.udev_rule.read_text(), UDEV_RULE)
+            self.assertEqual(integration.paths.wireplumber_rule.read_text(), WIREPLUMBER_RULE)
+            self.assertTrue(any("restart" in call for call in runner.calls))
+
+            await integration.disable()
+
+            self.assertEqual(integration.state, "disabled")
+            self.assertEqual(lifecycle.events, ["load", "unload"])
+            self.assertFalse(integration.paths.systemd_dropin.exists())
+            self.assertFalse(integration.paths.udev_rule.exists())
+            self.assertTrue(integration.paths.wireplumber_rule.exists())
+
+    async def test_failed_runtime_start_rolls_back_hook_and_modules(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            integration, _, lifecycle, _ = fixture(Path(temporary), fail_start=True)
+
+            with self.assertRaisesRegex(PluginError, "runtime failed"):
+                await integration.enable()
+
+            self.assertEqual(integration.state, "error")
+            self.assertEqual(lifecycle.events, ["load", "unload"])
+            self.assertFalse(integration.paths.systemd_dropin.exists())
+            self.assertFalse((integration.paths.run_root / "hook").exists())
+
+    async def test_known_legacy_service_and_hook_are_migrated(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            integration, runner, _, _ = fixture(Path(temporary))
+            integration.paths.legacy_service.parent.mkdir(parents=True, exist_ok=True)
+            integration.paths.legacy_service.write_text(
+                "# DS5Bridge managed file v1\n"
+                "[Service]\n"
+                "ExecStart=/var/lib/ds5bridge/current/bin/ds5bridged --quiet\n",
+                encoding="utf-8",
+            )
+            integration.paths.legacy_hook.parent.mkdir(parents=True, exist_ok=True)
+            integration.paths.legacy_hook.write_text(
+                "# DS5Bridge managed file v1\n"
+                "[Service]\n"
+                "Environment=LD_PRELOAD=/var/lib/ds5bridge/current/lib/libds5_uhid_hook.so\n",
+                encoding="utf-8",
+            )
+
+            await integration.enable()
+
+            self.assertTrue(integration.legacy_detected)
+            self.assertFalse(integration.paths.legacy_service.exists())
+            self.assertFalse(integration.paths.legacy_hook.exists())
+            self.assertTrue(
+                any(call[-3:] == ["--now", "ds5bridge.service"] or "disable" in call for call in runner.calls)
+            )
+            self.assertTrue(integration.paths.systemd_dropin.read_text().startswith(HOOK_MARKER))
+
+
+if __name__ == "__main__":
+    unittest.main()

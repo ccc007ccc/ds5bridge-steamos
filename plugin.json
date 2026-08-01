@@ -5,7 +5,7 @@
   "api_version": 1,
   "publish": {
     "tags": ["controller", "SteamOS", "kernel-module"],
-    "description": "Builds and manages the DS5Bridge kernel modules locally for the current SteamOS kernel.",
+    "description": "Builds DS5Bridge modules locally and manages the SteamOS bridge, audio and microphone runtime.",
     "image": ""
   }
 }

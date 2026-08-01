@@ -8,15 +8,19 @@ import {
   SidebarNavigation,
   SteamSpinner,
 } from "@decky/ui";
-import { FaListAlt, FaMicrochip, FaTrash } from "react-icons/fa";
+import { FaGamepad, FaListAlt, FaMicrochip, FaMicrophone, FaTrash, FaVolumeUp } from "react-icons/fa";
 
 import { moduleStateLabel, shortRevision } from "./format";
 import { ActionContent, confirmDelete, primaryAction } from "./moduleActions";
 import { TaskLog, TaskSummary } from "./taskView";
+import { AudioPage, ControllerPage, MicrophonePage } from "./runtimePages";
 import type { Snapshot } from "./types";
 import { useSnapshot } from "./useSnapshot";
 
 export const FULL_PAGE_ROUTE = "/ds5bridge";
+export const FULL_PAGE_CONTROLLER_ROUTE = `${FULL_PAGE_ROUTE}/controller`;
+const FULL_PAGE_AUDIO_ROUTE = `${FULL_PAGE_ROUTE}/audio`;
+const FULL_PAGE_MICROPHONE_ROUTE = `${FULL_PAGE_ROUTE}/microphone`;
 export const FULL_PAGE_MODULE_ROUTE = `${FULL_PAGE_ROUTE}/modules`;
 const FULL_PAGE_TASK_ROUTE = `${FULL_PAGE_ROUTE}/tasks`;
 
@@ -50,7 +54,7 @@ function ModulePage({
   invoke: ReturnType<typeof useSnapshot>["invoke"];
 }) {
   const action = primaryAction(snapshot.module);
-  const backendError = snapshot.error ?? snapshot.module.error;
+  const backendError = snapshot.error ?? snapshot.integration.error ?? snapshot.integration.runtime.error ?? snapshot.module.error;
   const valueStyle = { color: "var(--gpSystemLightestGrey)", fontFamily: "monospace", overflowWrap: "anywhere" as const };
   return (
     <DialogBody>
@@ -136,6 +140,24 @@ export function FullPage() {
   return (
     <SidebarNavigation
       pages={[
+        {
+          content: <ControllerPage busy={busy} control={state.control} requestError={state.requestError} snapshot={state.snapshot} />,
+          icon: <FaGamepad />,
+          route: FULL_PAGE_CONTROLLER_ROUTE,
+          title: "手柄",
+        },
+        {
+          content: <AudioPage busy={busy} control={state.control} requestError={state.requestError} snapshot={state.snapshot} />,
+          icon: <FaVolumeUp />,
+          route: FULL_PAGE_AUDIO_ROUTE,
+          title: "音频",
+        },
+        {
+          content: <MicrophonePage busy={busy} control={state.control} requestError={state.requestError} snapshot={state.snapshot} />,
+          icon: <FaMicrophone />,
+          route: FULL_PAGE_MICROPHONE_ROUTE,
+          title: "麦克风",
+        },
         {
           content: (
             <ModulePage

@@ -16,9 +16,13 @@ REQUIRED = (
     Path("README.md"),
     Path("dist/index.js"),
     Path("config/kernel-source.json"),
+    Path("config/runtime.json"),
     Path("payload/kernel/ds5bridge-kernel-source.tar.zst"),
     Path("payload/kernel/ds5bridge-local-build-plan.json"),
     Path("payload/kernel/ds5bridge-steamos-builder.json"),
+    Path("payload/runtime/bin/ds5bridge-runtime"),
+    Path("payload/runtime/lib/libds5bridge_bluez_hook.so"),
+    Path("payload/runtime/contracts/control-api.v1.json"),
 )
 
 
@@ -50,7 +54,8 @@ def main() -> int:
             archived = Path("ds5bridge") / relative
             info = zipfile.ZipInfo(str(archived), date_time=(1980, 1, 1, 0, 0, 0))
             info.compress_type = zipfile.ZIP_DEFLATED
-            info.external_attr = (0o644 & 0xFFFF) << 16
+            mode = 0o755 if relative == Path("payload/runtime/bin/ds5bridge-runtime") else 0o644
+            info.external_attr = (mode & 0xFFFF) << 16
             archive.writestr(info, source.read_bytes())
     with zipfile.ZipFile(temporary) as archive:
         names = archive.namelist()

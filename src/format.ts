@@ -2,6 +2,7 @@ import type { ModuleSnapshot, TaskSnapshot } from "./types";
 
 const STAGES: Record<string, string> = {
   preflight: "检查 SteamOS 与当前内核",
+  pause_runtime: "暂停当前运行环境",
   verify_payload: "校验固定源码与构建计划",
   download_builder: "准备编译环境",
   verify_builder: "校验编译环境",
@@ -19,6 +20,17 @@ const STAGES: Record<string, string> = {
   unload_modules: "卸载受管模块",
   delete_bundles: "删除模块文件",
   cleanup: "清理临时工作区",
+  resume_runtime: "恢复运行环境",
+  migrate_legacy: "迁移旧版运行环境",
+  load_modules: "加载内核模块",
+  install_policies: "准备音频系统策略",
+  enable_hook: "启用 BlueZ hook",
+  restart_bluetooth: "重启蓝牙服务",
+  start_runtime: "启动 runtime",
+  verify_runtime: "核对 runtime 状态",
+  stop_runtime: "停止 runtime",
+  disable_hook: "关闭 BlueZ hook",
+  stop_bridge: "停止 DS5Bridge",
 };
 
 export function stageLabel(stage: string | null): string {

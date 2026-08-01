@@ -1,12 +1,12 @@
 import { ConfirmModal, showModal } from "@decky/ui";
 import type { ReactElement } from "react";
-import { FaDownload, FaPlay, FaSyncAlt } from "react-icons/fa";
+import { FaDownload, FaSyncAlt } from "react-icons/fa";
 
 import type { ModuleSnapshot } from "./types";
 
 export interface PrimaryAction {
   label: string;
-  route: "start_local_build" | "load_modules";
+  route: "start_local_build";
   icon: ReactElement;
 }
 
@@ -26,9 +26,9 @@ export function primaryAction(module: ModuleSnapshot): PrimaryAction | null {
       };
     case "ready":
       return {
-        label: "加载模块",
-        route: "load_modules",
-        icon: <FaPlay aria-hidden="true" />,
+        label: module.update_available ? "构建并更新模块" : "重新构建模块",
+        route: "start_local_build",
+        icon: <FaSyncAlt aria-hidden="true" />,
       };
     case "loaded":
       return {
@@ -77,7 +77,7 @@ export function confirmDelete(): Promise<boolean> {
     modal = showModal(
       <ConfirmModal
         strTitle="删除模块文件"
-        strDescription="将先卸载由 DS5Bridge 管理的模块，再删除所有已构建 bundle。编译环境缓存会保留，之后可直接重新构建。"
+        strDescription="将先停止 runtime 与 BlueZ hook、卸载受管模块，再删除所有已构建 bundle。编译环境缓存会保留，之后可直接重新构建。"
         strOKButtonText="删除"
         strCancelButtonText="取消"
         bDestructiveWarning

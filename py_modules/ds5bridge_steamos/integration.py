@@ -1,0 +1,526 @@
+from __future__ import annotations
+
+import os
+import shutil
+import stat
+import tempfile
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from .errors import PluginError
+from .modules import ModuleLifecycle, ModuleStore
+from .platform import CommandPaths, HostFacts
+from .runner import CommandRunner
+from .runtime import RuntimePayload, RuntimeProcess, sha256_file
+from .storage import atomic_write_json, ensure_directory, read_json
+
+ENABLE_STAGES = (
+    "migrate_legacy",
+    "load_modules",
+    "install_policies",
+    "enable_hook",
+    "restart_bluetooth",
+    "start_runtime",
+    "verify_runtime",
+)
+
+DISABLE_STAGES = (
+    "stop_runtime",
+    "disable_hook",
+    "restart_bluetooth",
+    "unload_modules",
+)
+
+OWNER = {"schema": 1, "product": "ds5bridge-steamos"}
+HOOK_MARKER = "# DS5Bridge SteamOS managed hook v1\n"
+UDEV_MARKER = "# DS5Bridge SteamOS managed audio rule v1\n"
+WIREPLUMBER_MARKER = "# DS5Bridge SteamOS managed WirePlumber rule v1\n"
+
+UDEV_RULE = (
+    UDEV_MARKER
+    + 'SUBSYSTEM=="sound", KERNEL=="card[0-9]*", ATTR{id}=="DS5BridgeInt", '
+    + 'ENV{ACP_IGNORE}="1", ENV{PULSE_IGNORE}="1"\n'
+)
+
+WIREPLUMBER_RULE = WIREPLUMBER_MARKER + """monitor.alsa.rules = [
+  {
+    matches = [
+      {
+        node.name = "~alsa_output.*"
+        alsa.long_card_name = "~.*usb-ds5bridge-v.*"
+        api.alsa.pcm.stream = "playback"
+        device.profile.name = "~HiFi: (Speaker|Headphones): sink"
+      }
+    ]
+    actions = {
+      update-props = {
+        device.bus = "ds5bridge-route"
+        sysfs.path = ""
+      }
+    }
+  }
+]
+"""
+
+
+@dataclass(frozen=True)
+class IntegrationPaths:
+    run_root: Path = Path("/run/ds5bridge-steamos")
+    state_root: Path = Path("/var/lib/ds5bridge-steamos")
+    systemd_dropin: Path = Path(
+        "/run/systemd/system/bluetooth.service.d/90-ds5bridge-steamos.conf"
+    )
+    udev_rule: Path = Path("/run/udev/rules.d/90-ds5bridge-steamos.rules")
+    wireplumber_rule: Path = Path(
+        "/etc/xdg/wireplumber/wireplumber.conf.d/90-ds5bridge-steamos.conf"
+    )
+    legacy_service: Path = Path("/etc/systemd/system/ds5bridge.service")
+    legacy_hook: Path = Path(
+        "/etc/systemd/system/bluetooth.service.d/50-ds5bridge-hook.conf"
+    )
+    legacy_wireplumber: Path = Path(
+        "/etc/xdg/wireplumber/wireplumber.conf.d/90-ds5bridge-usb-audio.conf"
+    )
+    proc_root: Path = Path("/proc")
+
+
+def _secure_directory(path: Path, mode: int = 0o700) -> None:
+    path.mkdir(parents=True, exist_ok=True, mode=mode)
+    metadata = path.lstat()
+    if (
+        not stat.S_ISDIR(metadata.st_mode)
+        or stat.S_ISLNK(metadata.st_mode)
+        or metadata.st_uid != os.geteuid()
+        or metadata.st_mode & 0o022
+    ):
+        raise PluginError("unsafe_integration_path", f"系统集成目录不安全：{path}")
+    os.chmod(path, mode)
+
+
+def _write_exact(path: Path, value: str, mode: int = 0o644) -> bool:
+    encoded = value.encode("utf-8")
+    try:
+        metadata = path.lstat()
+    except FileNotFoundError:
+        metadata = None
+    if metadata is not None:
+        if not stat.S_ISREG(metadata.st_mode) or stat.S_ISLNK(metadata.st_mode):
+            raise PluginError("integration_conflict", f"系统集成路径被其他对象占用：{path}")
+        try:
+            current = path.read_bytes()
+        except OSError as error:
+            raise PluginError("integration_conflict", f"无法读取系统集成文件：{path}", str(error)) from error
+        if current == encoded:
+            return False
+        raise PluginError("integration_conflict", f"系统集成文件与 DS5Bridge 收据不匹配：{path}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    parent = path.parent.lstat()
+    if not stat.S_ISDIR(parent.st_mode) or stat.S_ISLNK(parent.st_mode):
+        raise PluginError("unsafe_integration_path", f"系统集成父目录不安全：{path.parent}")
+    descriptor, temporary_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    temporary = Path(temporary_name)
+    try:
+        os.fchmod(descriptor, mode)
+        with os.fdopen(descriptor, "wb", closefd=True) as handle:
+            handle.write(encoded)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+        directory_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+    return True
+
+
+def _remove_exact(path: Path, expected: str) -> bool:
+    try:
+        metadata = path.lstat()
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(metadata.st_mode) or stat.S_ISLNK(metadata.st_mode):
+        raise PluginError("integration_conflict", f"拒绝删除未知系统对象：{path}")
+    try:
+        value = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as error:
+        raise PluginError("integration_conflict", f"无法核对系统集成文件：{path}", str(error)) from error
+    if value != expected:
+        raise PluginError("integration_conflict", f"拒绝删除不属于 DS5Bridge 的文件：{path}")
+    path.unlink()
+    return True
+
+
+class BridgeIntegration:
+    def __init__(
+        self,
+        host: HostFacts,
+        payload: RuntimePayload,
+        store: ModuleStore,
+        lifecycle: ModuleLifecycle,
+        runner: CommandRunner,
+        paths: IntegrationPaths = IntegrationPaths(),
+        on_change: Callable[[], None] | None = None,
+    ) -> None:
+        self.host = host
+        self.payload = payload
+        self.store = store
+        self.lifecycle = lifecycle
+        self.runner = runner
+        self.paths = paths
+        self.on_change = on_change
+        self.runtime = RuntimeProcess(
+            payload,
+            paths.run_root,
+            paths.state_root / "runtime",
+            self._notify,
+        )
+        self.state = "disabled"
+        self.error: dict[str, Any] | None = None
+        self.legacy_detected = False
+
+    @property
+    def commands(self) -> CommandPaths:
+        return self.host.commands
+
+    def _notify(self) -> None:
+        if self.on_change is not None:
+            self.on_change()
+
+    def snapshot(self, desired_enabled: bool) -> dict[str, Any]:
+        hook_configured = False
+        try:
+            hook_configured = self.paths.systemd_dropin.read_text(encoding="utf-8") == self._hook_dropin()
+        except (OSError, UnicodeError):
+            pass
+        return {
+            "desired_enabled": desired_enabled,
+            "state": self.state,
+            "hook_configured": hook_configured,
+            "runtime": self.runtime.snapshot(),
+            "legacy_detected": self.legacy_detected,
+            "error": self.error,
+        }
+
+    def _stage(
+        self,
+        callback: Callable[[str, str], None] | None,
+        name: str,
+        message: str,
+    ) -> None:
+        if callback is not None:
+            callback(name, message)
+
+    def _hook_dropin(self) -> str:
+        hook = self.paths.run_root / "hook/libds5bridge_bluez_hook.so"
+        runtime_dir = self.paths.run_root / "runtime"
+        return (
+            HOOK_MARKER
+            + "[Service]\n"
+            + f'Environment="LD_PRELOAD={hook}"\n'
+            + f'Environment="DS5BRIDGE_RUNTIME_DIR={runtime_dir}"\n'
+        )
+
+    def _ensure_owned_roots(self) -> None:
+        for root in (self.paths.run_root, self.paths.state_root):
+            _secure_directory(root)
+            marker_path = root / "owner.json"
+            marker = read_json(marker_path, default=None)
+            if marker is None:
+                atomic_write_json(marker_path, OWNER)
+            elif marker != OWNER:
+                raise PluginError("integration_conflict", f"DS5Bridge 目录归属标记无效：{root}")
+
+    async def _systemctl(self, *arguments: str, check: bool = True) -> str:
+        result = await self.runner.run(
+            [str(self.commands.systemctl), *arguments],
+            timeout=30,
+            check=check,
+        )
+        return result.stdout.strip()
+
+    async def _restart_wireplumber(self) -> None:
+        await self.runner.run(
+            [
+                str(self.commands.setpriv),
+                "--reuid",
+                str(self.host.build_uid),
+                "--regid",
+                str(self.host.build_gid),
+                "--clear-groups",
+                "--",
+                str(self.commands.systemctl),
+                "--user",
+                "try-restart",
+                "wireplumber.service",
+            ],
+            environment={
+                "HOME": self.host.build_home,
+                "XDG_RUNTIME_DIR": self.host.runtime_dir,
+                "DBUS_SESSION_BUS_ADDRESS": f"unix:path={self.host.runtime_dir}/bus",
+                "PATH": "/usr/bin:/bin",
+                "LANG": "C.UTF-8",
+                "LC_ALL": "C.UTF-8",
+            },
+            timeout=30,
+        )
+
+    async def _reload_udev(self) -> None:
+        await self.runner.run(
+            [str(self.commands.udevadm), "control", "--reload"],
+            timeout=30,
+        )
+
+    async def _migrate_legacy(self) -> None:
+        service_exists = self.paths.legacy_service.exists()
+        if service_exists:
+            value = self.paths.legacy_service.read_text(encoding="utf-8")
+            if (
+                not value.startswith("# DS5Bridge managed file v1\n")
+                or "ExecStart=/var/lib/ds5bridge/current/bin/ds5bridged --quiet" not in value
+            ):
+                raise PluginError("legacy_integration_conflict", "旧版 DS5Bridge 服务不属于可迁移版本")
+            self.legacy_detected = True
+            await self._systemctl("disable", "--now", "ds5bridge.service")
+            self.paths.legacy_service.unlink()
+        if self.paths.legacy_hook.exists():
+            value = self.paths.legacy_hook.read_text(encoding="utf-8")
+            expected = (
+                "# DS5Bridge managed file v1\n"
+                "[Service]\n"
+                "Environment=LD_PRELOAD=/var/lib/ds5bridge/current/lib/libds5_uhid_hook.so\n"
+            )
+            if value != expected:
+                raise PluginError("legacy_integration_conflict", "旧版 BlueZ hook 不属于可迁移版本")
+            self.legacy_detected = True
+            self.paths.legacy_hook.unlink()
+        if self.paths.legacy_wireplumber.exists():
+            value = self.paths.legacy_wireplumber.read_text(encoding="utf-8")
+            if not value.startswith("# DS5Bridge managed file v1\n"):
+                raise PluginError("legacy_integration_conflict", "旧版 WirePlumber 规则不属于可迁移版本")
+            self.legacy_detected = True
+            self.paths.legacy_wireplumber.unlink()
+
+    async def legacy_active(self) -> bool:
+        if not self.paths.legacy_service.exists():
+            return False
+        result = await self.runner.run(
+            [str(self.commands.systemctl), "is-active", "--quiet", "ds5bridge.service"],
+            timeout=10,
+            check=False,
+        )
+        return result.returncode == 0
+
+    def _install_hook_files(self) -> None:
+        self.payload.validate()
+        hook_root = self.paths.run_root / "hook"
+        _secure_directory(hook_root, 0o755)
+        destination = hook_root / "libds5bridge_bluez_hook.so"
+        if destination.exists():
+            if (
+                destination.is_symlink()
+                or not destination.is_file()
+                or sha256_file(destination)
+                != self.payload.descriptor("lib/libds5bridge_bluez_hook.so")["sha256"]
+            ):
+                raise PluginError("integration_conflict", "临时 BlueZ hook 与当前版本不匹配")
+        else:
+            temporary = hook_root / ".libds5bridge_bluez_hook.so.part"
+            with self.payload.hook.open("rb") as source, temporary.open("xb") as target:
+                shutil.copyfileobj(source, target, length=1024 * 1024)
+                target.flush()
+                os.fsync(target.fileno())
+            os.chmod(temporary, 0o444)
+            os.replace(temporary, destination)
+        _write_exact(self.paths.systemd_dropin, self._hook_dropin())
+
+    async def _install_policies(self) -> None:
+        udev_changed = _write_exact(self.paths.udev_rule, UDEV_RULE)
+        wireplumber_changed = _write_exact(self.paths.wireplumber_rule, WIREPLUMBER_RULE)
+        if udev_changed:
+            await self._reload_udev()
+        if wireplumber_changed or self.legacy_detected:
+            await self._restart_wireplumber()
+
+    async def _restart_bluetooth(self, *, verify_hook: bool) -> None:
+        await self._systemctl("daemon-reload")
+        await self._systemctl("restart", "bluetooth.service")
+        await self._systemctl("is-active", "--quiet", "bluetooth.service")
+        if not verify_hook:
+            return
+        value = await self._systemctl("show", "--property=MainPID", "--value", "bluetooth.service")
+        try:
+            pid = int(value)
+        except ValueError as error:
+            raise PluginError("bluez_hook_failed", "无法读取 BlueZ 进程身份", value) from error
+        try:
+            maps = (self.paths.proc_root / str(pid) / "maps").read_text(encoding="utf-8")
+        except (OSError, UnicodeError) as error:
+            raise PluginError("bluez_hook_failed", "无法验证 BlueZ hook 是否已加载", str(error)) from error
+        hook = str(self.paths.run_root / "hook/libds5bridge_bluez_hook.so")
+        if hook not in maps:
+            raise PluginError("bluez_hook_failed", "BlueZ 已重启但没有加载 DS5Bridge hook")
+
+    async def enable(
+        self,
+        stage: Callable[[str, str], None] | None = None,
+    ) -> None:
+        if self.state == "running" and self.runtime.running:
+            return
+        self.state = "starting"
+        self.error = None
+        self._notify()
+        try:
+            self._ensure_owned_roots()
+            self._stage(stage, "migrate_legacy", "迁移旧版后台与 BlueZ hook")
+            await self._migrate_legacy()
+            active = self.store.active()
+            if active is None or active[1].get("kernel_release") != self.host.kernel_release:
+                raise PluginError("module_missing", "当前 SteamOS 内核没有可用模块")
+            self._stage(stage, "load_modules", "加载 DS5Bridge 内核模块")
+            await self.lifecycle.load(*active)
+            self._stage(stage, "install_policies", "准备音频与麦克风系统策略")
+            await self._install_policies()
+            self._stage(stage, "enable_hook", "准备 BlueZ hook")
+            self._install_hook_files()
+            self._stage(stage, "restart_bluetooth", "重启蓝牙以加载 hook")
+            await self._restart_bluetooth(verify_hook=True)
+            self._stage(stage, "start_runtime", "启动 DS5Bridge runtime")
+            await self.runtime.start()
+            self._stage(stage, "verify_runtime", "核对 runtime 控制接口")
+            await self.runtime.request("status")
+            self.state = "running"
+            self.error = None
+            self._notify()
+        except Exception as error:
+            original = (
+                error
+                if isinstance(error, PluginError)
+                else PluginError(
+                    "integration_internal_error",
+                    "DS5Bridge 启用遇到内部错误",
+                    str(error),
+                )
+            )
+            rollback_errors: list[str] = []
+            try:
+                await self.runtime.stop()
+            except PluginError as rollback:
+                rollback_errors.append(f"停止 runtime：{rollback}")
+            restart_needed = self.legacy_detected or self.paths.systemd_dropin.exists()
+            try:
+                _remove_exact(self.paths.systemd_dropin, self._hook_dropin())
+                if self.paths.udev_rule.exists():
+                    _remove_exact(self.paths.udev_rule, UDEV_RULE)
+                    await self._reload_udev()
+                hook = self.paths.run_root / "hook/libds5bridge_bluez_hook.so"
+                if hook.exists():
+                    if hook.is_symlink() or sha256_file(hook) != self.payload.descriptor(
+                        "lib/libds5bridge_bluez_hook.so"
+                    )["sha256"]:
+                        raise PluginError("integration_conflict", "临时 hook 回滚校验失败")
+                    hook.unlink()
+                    hook.parent.rmdir()
+                if restart_needed:
+                    await self._restart_bluetooth(verify_hook=False)
+            except PluginError as rollback:
+                rollback_errors.append(f"恢复 BlueZ：{rollback}")
+            try:
+                await self.lifecycle.unload_managed()
+            except PluginError as rollback:
+                rollback_errors.append(f"卸载模块：{rollback}")
+            detail = original.detail
+            if rollback_errors:
+                suffix = "；回滚未完全成功：" + " | ".join(rollback_errors)
+                detail = (detail + suffix) if detail else suffix.lstrip("；")
+            self.error = PluginError(original.code, original.message, detail).as_dict()
+            self.state = "error"
+            self._notify()
+            raise PluginError(original.code, original.message, detail) from error
+
+    async def disable(
+        self,
+        *,
+        unload_modules: bool = True,
+        stage: Callable[[str, str], None] | None = None,
+    ) -> None:
+        self.state = "stopping"
+        self.error = None
+        self._notify()
+        try:
+            self._stage(stage, "stop_runtime", "停止桥接与 runtime")
+            await self.runtime.stop()
+            self._stage(stage, "disable_hook", "关闭 BlueZ hook")
+            hook_was_configured = self.paths.systemd_dropin.exists()
+            _remove_exact(self.paths.systemd_dropin, self._hook_dropin())
+            if self.paths.udev_rule.exists():
+                _remove_exact(self.paths.udev_rule, UDEV_RULE)
+                await self._reload_udev()
+            hook = self.paths.run_root / "hook/libds5bridge_bluez_hook.so"
+            if hook.exists():
+                if hook.is_symlink() or sha256_file(hook) != self.payload.descriptor(
+                    "lib/libds5bridge_bluez_hook.so"
+                )["sha256"]:
+                    raise PluginError("integration_conflict", "拒绝删除归属不明的临时 hook")
+                hook.unlink()
+                hook.parent.rmdir()
+            if hook_was_configured:
+                self._stage(stage, "restart_bluetooth", "重启蓝牙并恢复原始行为")
+                await self._restart_bluetooth(verify_hook=False)
+            if unload_modules:
+                self._stage(stage, "unload_modules", "卸载 DS5Bridge 内核模块")
+                await self.lifecycle.unload_managed()
+            self.state = "disabled"
+            self.error = None
+            self._notify()
+        except Exception as error:
+            if isinstance(error, PluginError):
+                self.error = error.as_dict()
+            else:
+                self.error = {
+                    "code": "integration_internal_error",
+                    "message": "DS5Bridge 停止遇到内部错误",
+                    "detail": str(error),
+                }
+            self.state = "error"
+            self._notify()
+            raise
+
+    async def control(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        result = await self.runtime.control(method, params)
+        self._notify()
+        return result
+
+    async def remove_persistent_integration(self) -> None:
+        if self.paths.wireplumber_rule.exists():
+            _remove_exact(self.paths.wireplumber_rule, WIREPLUMBER_RULE)
+            await self._restart_wireplumber()
+        for root in (self.paths.run_root, self.paths.state_root):
+            if not root.exists():
+                continue
+            marker = read_json(root / "owner.json", default=None)
+            if marker != OWNER:
+                raise PluginError("integration_conflict", f"拒绝清理归属不明的目录：{root}")
+            allowed_files = {"owner.json", "runtime-process.json"}
+            allowed_runtime_files = {"settings.json", ".control.sock.lock", "native.lock"}
+            for child in list(root.iterdir()):
+                if child.name in allowed_files and child.is_file() and not child.is_symlink():
+                    child.unlink()
+                    continue
+                if child.name == "runtime" and child.is_dir() and not child.is_symlink():
+                    for runtime_child in list(child.iterdir()):
+                        if runtime_child.name not in allowed_runtime_files or not runtime_child.is_file():
+                            raise PluginError(
+                                "integration_conflict",
+                                f"拒绝清理未知 runtime 状态：{runtime_child}",
+                            )
+                        runtime_child.unlink()
+                    child.rmdir()
+                    continue
+                raise PluginError("integration_conflict", f"拒绝清理未知系统状态：{child}")
+            root.rmdir()

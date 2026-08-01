@@ -14,14 +14,22 @@ from ds5bridge_steamos.deferred_uninstall import (
     execute_cleanup,
     schedule_cleanup,
 )
+from ds5bridge_steamos.integration import BridgeIntegration
 from ds5bridge_steamos.modules import ModuleLifecycle
 from ds5bridge_steamos.platform import CommandPaths
+from ds5bridge_steamos.runtime import RuntimePayload
 
 
 PAYLOAD_FILES = (
     "ds5bridge-kernel-source.tar.zst",
     "ds5bridge-local-build-plan.json",
     "ds5bridge-steamos-builder.json",
+)
+
+RUNTIME_FILES = (
+    "bin/ds5bridge-runtime",
+    "lib/libds5bridge_bluez_hook.so",
+    "contracts/control-api.v1.json",
 )
 
 
@@ -33,10 +41,17 @@ def create_plugin_fixture(root: Path) -> Path:
     config = plugin / "config"
     config.mkdir()
     (config / "kernel-source.json").write_text("{}", encoding="utf-8")
+    (config / "runtime.json").write_text("{}", encoding="utf-8")
     payload = plugin / "payload/kernel"
     payload.mkdir(parents=True)
     for name in PAYLOAD_FILES:
         (payload / name).write_bytes(b"test fixture")
+    runtime_payload = plugin / "payload/runtime"
+    for name in RUNTIME_FILES:
+        path = runtime_payload / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"test fixture")
+    (runtime_payload / "bin/ds5bridge-runtime").chmod(0o755)
     return plugin
 
 
@@ -99,8 +114,15 @@ class DeferredUninstallTests(unittest.IsolatedAsyncioTestCase):
                     "ds5bridge_steamos.deferred_uninstall.KernelPayload.load",
                     return_value=SimpleNamespace(),
                 ),
+                patch.object(RuntimePayload, "load", return_value=SimpleNamespace()),
                 patch.object(ModuleLifecycle, "delete_modules", new=AsyncMock()) as delete_modules,
                 patch.object(LocalBuilder, "remove_builder", new=AsyncMock()) as remove_builder,
+                patch.object(BridgeIntegration, "disable", new=AsyncMock()) as disable,
+                patch.object(
+                    BridgeIntegration,
+                    "remove_persistent_integration",
+                    new=AsyncMock(),
+                ) as remove_integration,
             ):
                 cleaned = await execute_cleanup(
                     runtime,
@@ -113,8 +135,10 @@ class DeferredUninstallTests(unittest.IsolatedAsyncioTestCase):
                 )
 
             self.assertTrue(cleaned)
+            disable.assert_awaited_once()
             delete_modules.assert_awaited_once()
             remove_builder.assert_awaited_once()
+            remove_integration.assert_awaited_once()
             self.assertFalse(runtime.exists())
             self.assertFalse(settings.exists())
 

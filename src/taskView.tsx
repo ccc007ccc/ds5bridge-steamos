@@ -39,9 +39,7 @@ export function TaskSummary({ task }: { task: TaskSnapshot }) {
   const count = task.stage_total > 0
     ? `${succeeded ? task.stage_total : task.stage_index}/${task.stage_total}`
     : null;
-  const message = succeeded
-    ? task.kind === "delete_modules" ? "模块文件已删除" : "模块已构建并加载"
-    : task.message;
+  const message = task.message;
   const borderColor = failed ? "#f26d78" : succeeded ? "#67c587" : "#e9b44c";
   const background = failed
     ? "rgba(242,109,120,.09)"

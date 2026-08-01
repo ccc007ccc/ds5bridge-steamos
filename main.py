@@ -15,10 +15,9 @@ class Plugin:
     loop: asyncio.AbstractEventLoop | None = None
 
     def _emit_snapshot(self, snapshot: dict[str, Any]) -> None:
-        del snapshot
-        if self.loop is not None and self.manager is not None:
+        if self.loop is not None:
             self.loop.call_soon_threadsafe(
-                lambda: asyncio.create_task(decky.emit("state_changed", self.manager.snapshot()))
+                lambda: asyncio.create_task(decky.emit("state_changed", snapshot))
             )
 
     async def _main(self) -> None:
@@ -58,6 +57,16 @@ class Plugin:
 
     async def delete_modules(self) -> dict[str, Any]:
         return self._backend().start_delete()
+
+    async def set_enabled(self, enabled: bool) -> dict[str, Any]:
+        return self._backend().start_set_enabled(enabled)
+
+    async def runtime_control(
+        self,
+        method: str,
+        params: dict[str, Any],
+    ) -> dict[str, Any]:
+        return await self._backend().runtime_control(method, params)
 
     async def _unload(self) -> None:
         if self.manager is not None:

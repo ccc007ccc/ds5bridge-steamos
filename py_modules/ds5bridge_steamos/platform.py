@@ -25,6 +25,8 @@ class CommandPaths:
     modinfo: Path = Path("/usr/bin/modinfo")
     insmod: Path = Path("/usr/bin/insmod")
     rmmod: Path = Path("/usr/bin/rmmod")
+    systemctl: Path = Path("/usr/bin/systemctl")
+    udevadm: Path = Path("/usr/bin/udevadm")
     zstd: Path = Path("/usr/bin/zstd")
 
 

@@ -4,6 +4,16 @@ import { useCallback, useEffect, useState } from "react";
 import type { Snapshot } from "./types";
 
 type Route = "start_local_build" | "load_modules" | "delete_modules";
+export type RuntimeMethod =
+  | "settings.reset"
+  | "input.poll"
+  | "audio.set"
+  | "controller.tuning"
+  | "controller.idle_disconnect"
+  | "audio.buffer"
+  | "audio.pace"
+  | "audio.trim"
+  | "audio.test";
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -53,5 +63,37 @@ export function useSnapshot() {
     }
   }, [refresh]);
 
-  return { snapshot, requestError, pending, invoke, refresh };
+  const setEnabled = useCallback(async (enabled: boolean) => {
+    setPending(true);
+    setRequestError(null);
+    try {
+      const value = await call<[boolean], Snapshot>("set_enabled", enabled);
+      setSnapshot(value);
+    } catch (error) {
+      setRequestError(errorMessage(error));
+      await refresh();
+    } finally {
+      setPending(false);
+    }
+  }, [refresh]);
+
+  const control = useCallback(async (method: RuntimeMethod, params: Record<string, unknown>) => {
+    setPending(true);
+    setRequestError(null);
+    try {
+      const value = await call<[RuntimeMethod, Record<string, unknown>], Snapshot>(
+        "runtime_control",
+        method,
+        params,
+      );
+      setSnapshot(value);
+    } catch (error) {
+      setRequestError(errorMessage(error));
+      await refresh();
+    } finally {
+      setPending(false);
+    }
+  }, [refresh]);
+
+  return { snapshot, requestError, pending, invoke, setEnabled, control, refresh };
 }

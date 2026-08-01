@@ -51,6 +51,39 @@ class FakeBuilder:
         self.events.append("delete_builder")
 
 
+class FakeIntegration:
+    def __init__(self, events: list[str]) -> None:
+        self.events = events
+        self.runtime = SimpleNamespace(running=False)
+        self.state = "disabled"
+
+    async def disable(self, *, unload_modules: bool = True, stage: object = None) -> None:
+        del unload_modules, stage
+        self.events.append("disable")
+
+    async def remove_persistent_integration(self) -> None:
+        self.events.append("delete_integration")
+
+    def snapshot(self, desired_enabled: bool) -> dict[str, object]:
+        return {
+            "desired_enabled": desired_enabled,
+            "state": self.state,
+            "hook_configured": False,
+            "runtime": {
+                "state": "stopped",
+                "version": "test",
+                "protocol_version": 18,
+                "pid": None,
+                "status": None,
+                "telemetry": None,
+                "error": None,
+                "log": [],
+            },
+            "legacy_detected": False,
+            "error": None,
+        }
+
+
 class ManagerTests(unittest.IsolatedAsyncioTestCase):
     async def test_application_delete_keeps_builder_cache(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -67,13 +100,14 @@ class ManagerTests(unittest.IsolatedAsyncioTestCase):
             manager.host = fake_host()
             manager.builder = SimpleNamespace()
             manager.lifecycle = FakeLifecycle(events)  # type: ignore[assignment]
+            manager.integration = FakeIntegration(events)  # type: ignore[assignment]
 
             manager.start_delete()
             background = manager.background
             self.assertIsNotNone(background)
             await background
 
-            self.assertEqual(events, ["unload", "delete_bundles"])
+            self.assertEqual(events, ["disable", "unload", "delete_bundles"])
             self.assertTrue(cache_file.is_file())
             self.assertFalse((runtime / "work").exists())
             self.assertEqual(manager.task.snapshot["status"], "succeeded")
@@ -98,10 +132,14 @@ class ManagerTests(unittest.IsolatedAsyncioTestCase):
             manager.host = fake_host()
             manager.builder = FakeBuilder(events)  # type: ignore[assignment]
             manager.lifecycle = FakeLifecycle(events)  # type: ignore[assignment]
+            manager.integration = FakeIntegration(events)  # type: ignore[assignment]
 
             await manager.uninstall()
 
-            self.assertEqual(events, ["delete_modules", "delete_builder"])
+            self.assertEqual(
+                events,
+                ["disable", "delete_modules", "delete_builder", "delete_integration"],
+            )
             self.assertFalse(runtime.exists())
             self.assertFalse(settings.exists())
 
@@ -116,11 +154,12 @@ class ManagerTests(unittest.IsolatedAsyncioTestCase):
             manager.host = fake_host()
             manager.builder = FakeBuilder(events)  # type: ignore[assignment]
             manager.lifecycle = FakeLifecycle(events, fail_delete=True)  # type: ignore[assignment]
+            manager.integration = FakeIntegration(events)  # type: ignore[assignment]
 
             with self.assertRaisesRegex(PluginError, "module ownership conflict"):
                 await manager.uninstall()
 
-            self.assertEqual(events, ["delete_modules"])
+            self.assertEqual(events, ["disable", "delete_modules"])
             self.assertTrue(runtime.exists())
 
     async def test_load_is_rejected_while_a_build_task_is_running(self) -> None:
@@ -131,6 +170,7 @@ class ManagerTests(unittest.IsolatedAsyncioTestCase):
             manager.host = fake_host()
             manager.builder = SimpleNamespace()
             manager.lifecycle = FakeLifecycle([])  # type: ignore[assignment]
+            manager.integration = FakeIntegration([])  # type: ignore[assignment]
             manager.task.begin("build_install", ["preflight"], "开始构建")
 
             with self.assertRaisesRegex(PluginError, "另一个模块任务"):

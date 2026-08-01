@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import shutil
+import tarfile
 import tempfile
 import urllib.request
 from pathlib import Path
@@ -105,7 +106,7 @@ def validate_contract(config: dict[str, Any], output: Path) -> None:
             raise PayloadError(f"builder archive {descriptor_key} does not match pin")
 
 
-def prepare(config_path: Path, output: Path, offline_dir: Path | None) -> None:
+def prepare_kernel(config_path: Path, output: Path, offline_dir: Path | None) -> None:
     config = load_json(config_path)
     repository = config["repository"]
     source = config["source"]
@@ -139,14 +140,101 @@ def prepare(config_path: Path, output: Path, offline_dir: Path | None) -> None:
     validate_contract(config, output)
 
 
+def prepare_runtime(config_path: Path, output: Path, offline_dir: Path | None) -> None:
+    config = load_json(config_path)
+    archive = config["archive"]
+    files = config["files"]
+    if (
+        config.get("schema") != 1
+        or config.get("architecture") != "x86_64-unknown-linux-gnu"
+        or config.get("protocol_version") != 18
+        or not isinstance(files, dict)
+    ):
+        raise PayloadError("runtime pin is invalid")
+    expected = set(files)
+    if expected != {
+        "bin/ds5bridge-runtime",
+        "lib/libds5bridge_bluez_hook.so",
+        "contracts/control-api.v1.json",
+    }:
+        raise PayloadError("runtime payload file set is invalid")
+
+    output.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="ds5bridge-runtime-payload-") as temporary_name:
+        temporary = Path(temporary_name)
+        archive_path = temporary / archive["file"]
+        local = None if offline_dir is None else offline_dir / archive["file"]
+        if local is not None and not local.is_file():
+            raise PayloadError(f"offline asset missing: {local}")
+        stage_file(
+            local,
+            release_url(config["repository"], config["release_tag"], archive["file"]),
+            archive_path,
+            archive["sha256"],
+            archive["size"],
+        )
+        root = archive["root"]
+        wanted = {f"{root}/{relative}": relative for relative in expected}
+        found: set[str] = set()
+        with tarfile.open(archive_path, mode="r:gz") as source:
+            for member in source.getmembers():
+                if member.name in {root, f"{root}/bin", f"{root}/lib", f"{root}/contracts"}:
+                    if not member.isdir():
+                        raise PayloadError(f"runtime archive directory is invalid: {member.name}")
+                    continue
+                relative = wanted.get(member.name)
+                if relative is None:
+                    continue
+                if not member.isfile() or member.issym() or member.islnk() or relative in found:
+                    raise PayloadError(f"runtime archive member is invalid: {member.name}")
+                descriptor = files[relative]
+                if member.size != descriptor["size"]:
+                    raise PayloadError(f"runtime archive size mismatch: {relative}")
+                extracted = source.extractfile(member)
+                if extracted is None:
+                    raise PayloadError(f"cannot read runtime archive member: {relative}")
+                destination = output / relative
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                pending = destination.parent / f".{destination.name}.part"
+                try:
+                    pending.unlink()
+                except FileNotFoundError:
+                    pass
+                with pending.open("xb") as target:
+                    shutil.copyfileobj(extracted, target, length=1024 * 1024)
+                    target.flush()
+                    os.fsync(target.fileno())
+                if sha256_file(pending) != descriptor["sha256"]:
+                    pending.unlink(missing_ok=True)
+                    raise PayloadError(f"runtime payload sha256 mismatch: {relative}")
+                os.chmod(pending, descriptor["mode"])
+                os.replace(pending, destination)
+                found.add(relative)
+        if found != expected:
+            missing = ", ".join(sorted(expected - found))
+            raise PayloadError(f"runtime archive is missing pinned files: {missing}")
+
+    contract = load_json(output / "contracts/control-api.v1.json")
+    if contract.get("protocol_version") != config["protocol_version"]:
+        raise PayloadError("runtime control contract version does not match pin")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Prepare the immutable kernel source payload")
     parser.add_argument("--config", type=Path, default=Path("config/kernel-source.json"))
     parser.add_argument("--output", type=Path, default=Path("payload/kernel"))
     parser.add_argument("--offline-dir", type=Path)
+    parser.add_argument("--runtime-config", type=Path, default=Path("config/runtime.json"))
+    parser.add_argument("--runtime-output", type=Path, default=Path("payload/runtime"))
+    parser.add_argument("--runtime-offline-dir", type=Path)
     arguments = parser.parse_args()
     try:
-        prepare(arguments.config, arguments.output, arguments.offline_dir)
+        prepare_kernel(arguments.config, arguments.output, arguments.offline_dir)
+        prepare_runtime(
+            arguments.runtime_config,
+            arguments.runtime_output,
+            arguments.runtime_offline_dir,
+        )
     except (OSError, KeyError, ValueError, json.JSONDecodeError, PayloadError) as error:
         parser.error(str(error))
     return 0

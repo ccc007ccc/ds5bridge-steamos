@@ -11,10 +11,12 @@ from pathlib import Path
 
 from .builder import LocalBuilder
 from .errors import PluginError
+from .integration import BridgeIntegration
 from .modules import ModuleLifecycle, ModuleStore
 from .payload import KernelPayload
 from .platform import probe_host
 from .runner import CommandRunner
+from .runtime import RuntimePayload
 from .storage import (
     atomic_write_json,
     ensure_directory,
@@ -34,7 +36,7 @@ class CleanupLog:
         return
 
 
-def _copy_file(source: Path, destination: Path) -> None:
+def _copy_file(source: Path, destination: Path, mode: int = 0o400) -> None:
     if not source.is_file() or source.is_symlink():
         raise PluginError("uninstall_stage_failed", f"卸载清理源文件无效：{source.name}")
     ensure_directory(destination.parent)
@@ -42,7 +44,7 @@ def _copy_file(source: Path, destination: Path) -> None:
         shutil.copyfileobj(source_handle, target_handle, length=1024 * 1024)
         target_handle.flush()
         os.fsync(target_handle.fileno())
-    os.chmod(destination, 0o400)
+    os.chmod(destination, mode)
 
 
 def _stage_runtime(plugin_dir: Path, runtime_dir: Path) -> Path:
@@ -56,12 +58,23 @@ def _stage_runtime(plugin_dir: Path, runtime_dir: Path) -> Path:
     for source in sorted(package_source.glob("*.py")):
         _copy_file(source, package_target / source.name)
     _copy_file(plugin_dir / "config/kernel-source.json", pending / "plugin/config/kernel-source.json")
+    _copy_file(plugin_dir / "config/runtime.json", pending / "plugin/config/runtime.json")
     for name in (
         "ds5bridge-kernel-source.tar.zst",
         "ds5bridge-local-build-plan.json",
         "ds5bridge-steamos-builder.json",
     ):
         _copy_file(plugin_dir / "payload/kernel" / name, pending / "plugin/payload/kernel" / name)
+    for name, mode in (
+        ("bin/ds5bridge-runtime", 0o500),
+        ("lib/libds5bridge_bluez_hook.so", 0o400),
+        ("contracts/control-api.v1.json", 0o400),
+    ):
+        _copy_file(
+            plugin_dir / "payload/runtime" / name,
+            pending / "plugin/payload/runtime" / name,
+            mode,
+        )
     return pending
 
 
@@ -176,9 +189,11 @@ async def execute_cleanup(
         return False
     host = await asyncio.to_thread(probe_host, decky_user, decky_user_home)
     payload = KernelPayload.load(staged_plugin_dir, runtime_dir)
+    runtime_payload = RuntimePayload.load(staged_plugin_dir)
     runner = CommandRunner()
     store = ModuleStore(runtime_dir)
     lifecycle = ModuleLifecycle(store, runner, host.commands)
+    integration = BridgeIntegration(host, runtime_payload, store, lifecycle, runner)
     builder = LocalBuilder(
         runtime_dir,
         payload,
@@ -187,8 +202,10 @@ async def execute_cleanup(
         store,
         lifecycle,
     )
+    await integration.disable()
     await lifecycle.delete_modules()
     await builder.remove_builder(host)
+    await integration.remove_persistent_integration()
     if runtime_dir.exists():
         thaw_tree(runtime_dir)
         remove_owned_tree(runtime_dir.parent, runtime_dir)
