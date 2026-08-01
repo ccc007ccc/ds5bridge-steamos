@@ -87,6 +87,16 @@ class DeferredUninstallTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertFalse(cleaned)
 
+    async def test_startup_removes_orphaned_staging_without_a_marker(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            runtime = Path(temporary) / "runtime"
+            pending = runtime / PENDING_DIRECTORY
+            pending.mkdir(parents=True)
+            (pending / "stale.py").write_text("stale", encoding="utf-8")
+
+            self.assertIsNone(cancel_cleanup(runtime))
+            self.assertFalse(pending.exists())
+
     async def test_true_uninstall_runs_cleanup_after_the_grace_period(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

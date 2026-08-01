@@ -1,5 +1,6 @@
 import {
   ButtonItem,
+  DropdownItem,
   Field,
   Navigation,
   PanelSection,
@@ -10,12 +11,16 @@ import {
 import { useState } from "react";
 import { FaSlidersH } from "react-icons/fa";
 
-import { FULL_PAGE_CONTROLLER_ROUTE } from "./fullPage";
+import { FULL_PAGE_AUDIO_ROUTE } from "./fullPage";
 import { moduleStateLabel, shortRevision } from "./format";
 import { ActionContent, primaryAction } from "./moduleActions";
 import { TaskLog, TaskSummary } from "./taskView";
+import { DeferredSlider } from "./runtimePages";
 import type { Snapshot, TaskSnapshot } from "./types";
+import type { RuntimeMethod } from "./useSnapshot";
 import { useSnapshot } from "./useSnapshot";
+
+type Control = (method: RuntimeMethod, params: Record<string, unknown>) => Promise<void>;
 
 function Notice({ message, code }: { message: string; code?: string | null }) {
   return (
@@ -82,6 +87,9 @@ function StatusView({ snapshot }: { snapshot: Snapshot }) {
         <Field label="手柄">
           <span style={valueStyle}>{status?.state === "bridged" ? "正在桥接" : status?.state === "available" ? "已连接" : status?.state === "blocked" ? "已阻止" : "未连接"}</span>
         </Field>
+        {status?.real_mac ? <Field label="实体地址"><span style={valueStyle}>{status.real_mac}</span></Field> : null}
+        {status?.virtual_mac ? <Field label="虚拟地址"><span style={valueStyle}>{status.virtual_mac}</span></Field> : null}
+        {status?.reason ? <Field label="阻止原因"><span style={valueStyle}>{status.reason}</span></Field> : null}
         {status?.state === "bridged" && telemetry?.rate_hz ? (
           <Field label="输入采样率">
             <span style={valueStyle}>{telemetry.rate_hz.toFixed(1)} Hz</span>
@@ -90,6 +98,11 @@ function StatusView({ snapshot }: { snapshot: Snapshot }) {
         {status?.state === "bridged" && telemetry && telemetry.link !== "unknown" ? (
           <Field label="蓝牙链路">
             <span style={valueStyle}>{telemetry?.link === "good" ? "良好" : telemetry?.link === "fair" ? "一般" : "较差"}</span>
+          </Field>
+        ) : null}
+        {status?.state === "bridged" && telemetry ? (
+          <Field label=">10 ms 输入间隔">
+            <span style={valueStyle}>{telemetry.stalls_per_second.toFixed(1)} 次/秒</span>
           </Field>
         ) : null}
         <Field label="内核模块">
@@ -106,8 +119,51 @@ function StatusView({ snapshot }: { snapshot: Snapshot }) {
   );
 }
 
+function InputControls({ snapshot, busy, control }: { snapshot: Snapshot; busy: boolean; control: Control }) {
+  const status = snapshot.integration.runtime.status;
+  const controller = status?.controller;
+  if (!status || !controller || snapshot.integration.state !== "running") return null;
+  return (
+    <PanelSection title="输入">
+      <PanelSectionRow>
+        <DropdownItem
+          label="USB 输入轮询"
+          description="实时模式延迟最低；固定模式用于兼容或诊断。"
+          disabled={busy}
+          rgOptions={status.input.poll_mode_choices.map((mode) => ({
+            data: mode,
+            label: mode === "realtime" ? "实时" : `${mode} Hz`,
+          }))}
+          selectedOption={status.input.poll_mode}
+          onChange={(option) => void control("input.poll", { mode: option.data })}
+        />
+        <DeferredSlider
+          label="无操作自动断开"
+          value={controller.idle_disconnect_minutes}
+          min={controller.idle_disconnect_min_minutes}
+          max={controller.idle_disconnect_max_minutes}
+          step={controller.idle_disconnect_step_minutes}
+          valueSuffix=" 分钟"
+          showValue
+          resetValue={0}
+          disabled={busy}
+          onCommit={(value) => void control("controller.idle_disconnect", { minutes: value })}
+        />
+        <ButtonItem
+          bottomSeparator="none"
+          disabled={busy}
+          layout="below"
+          onClick={() => void control("settings.reset", { scope: "input" })}
+        >
+          恢复输入与反馈默认值
+        </ButtonItem>
+      </PanelSectionRow>
+    </PanelSection>
+  );
+}
+
 export function Panel() {
-  const { snapshot, requestError, pending, invoke, setEnabled } = useSnapshot();
+  const { snapshot, requestError, pending, invoke, setEnabled, control } = useSnapshot();
   if (!snapshot) {
     return (
       <PanelSection>
@@ -147,13 +203,14 @@ export function Panel() {
             </PanelSectionRow>
           </PanelSection>
           <StatusView snapshot={snapshot} />
+          <InputControls busy={busy} control={control} snapshot={snapshot} />
           <PanelSection>
             <PanelSectionRow>
               <ButtonItem
                 bottomSeparator="none"
                 layout="below"
                 onClick={() => {
-                  Navigation.Navigate(FULL_PAGE_CONTROLLER_ROUTE);
+                  Navigation.Navigate(FULL_PAGE_AUDIO_ROUTE);
                   Navigation.CloseSideMenus();
                 }}
               >

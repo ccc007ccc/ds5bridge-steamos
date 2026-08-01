@@ -37,7 +37,7 @@ Quick Access / 全屏 UI
 5. 把 hook 临时复制到 `/run/ds5bridge-steamos`；
 6. 写入 `/run/systemd/system/bluetooth.service.d` 临时 drop-in 并重启 BlueZ；
 7. 从 `/proc/<bluez-pid>/maps` 验证新 hook 已实际加载；
-8. 由插件直接启动 runtime 子进程并核对协议 18 控制 socket。
+8. 由插件直接启动 runtime 子进程并核对协议 19 控制 socket。
 
 这里使用 BlueZ 的 systemd drop-in，是因为 hook 只能在 BlueZ 进程启动时注入；它
 不等于给 DS5Bridge 增加独立服务。hook 必须暂存到 `/run`，因为 SteamOS 的
@@ -56,7 +56,7 @@ Python 后端保持一个 2 Hz 的有界状态订阅，只缓存 runtime 的真�
 
 - 输入轮询、无操作断开；
 - 普通震动、HD 触觉和自适应扳机调整；
-- 声音输出、触觉声道、硬件增益、队列和发送间隔；
+- 声音输出、触觉声道、扬声器 dB 增益、音频缓冲和发送间隔；
 - 扬声器/触觉左右声道校准；
 - 麦克风授权、来源和校准；
 - 有界提示音/震动自测；
@@ -87,8 +87,11 @@ DECKY_PLUGIN_RUNTIME_DIR/
 ## Decky 生命周期
 
 - `_main`：取消延迟卸载、恢复任务；若持久总开关为开，恢复完整运行事务。
-- `_unload`：停止 runtime、hook 和模块，但保留 bundle、builder 与用户设置；新插件
-  实例会依据总开关恢复。
+- `_unload`：在 Loader 的短时限内只向有收据的 runtime 发出退出信号；hook、BlueZ
+  和模块保持原状，避免普通更新被完整停机事务拖死。若进程尚未退出则保留收据，
+  新实例核对 PID、启动时刻和实际可执行文件哈希后继续接管。
+- 新 `_main`：总开关为开时幂等恢复完整运行事务；总开关为关时执行一次完整停止，
+  清理上次更新中断留下的 runtime、hook 与已加载模块。
 - `_uninstall`：安排 15 秒延迟清理。插件更新会由新 `_main` 取消；真正卸载时才
   删除模块 bundle、builder、runtime 状态和受管系统规则。
 

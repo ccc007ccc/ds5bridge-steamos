@@ -128,6 +128,11 @@ class ModuleManager:
                     self.desired_enabled = False
                     self._save_preferences()
                     self.startup_error = error
+            else:
+                try:
+                    await self.integration.disable()
+                except PluginError as error:
+                    self.startup_error = error
         except PluginError as error:
             self.startup_error = error
         self._notify()
@@ -174,7 +179,7 @@ class ModuleManager:
                 "runtime": {
                     "state": "stopped",
                     "version": None,
-                    "protocol_version": 18,
+                    "protocol_version": 19,
                     "pid": None,
                     "status": None,
                     "telemetry": None,
@@ -332,7 +337,11 @@ class ModuleManager:
         try:
             if enabled:
                 await integration.enable(self.task.stage)
-                self.task.succeed("DS5Bridge 已启用，正在等待或桥接手柄")
+                # A completed task describes the action that finished, not a
+                # live controller state.  The latter changes independently as
+                # a pad connects and bridges, and is rendered from runtime
+                # status elsewhere in the UI.
+                self.task.succeed("DS5Bridge 已启用")
             else:
                 await integration.disable(stage=self.task.stage)
                 self.task.succeed("DS5Bridge 已停止，hook 与内核模块均已关闭")
@@ -386,6 +395,16 @@ class ModuleManager:
                 await self.integration.disable()
             except PluginError as error:
                 self.task.log(error.detail or error.message)
+
+    async def prepare_reload(self) -> None:
+        background = self.background
+        if background is not None:
+            background.cancel()
+        await self.runner.cancel_all(grace_seconds=0.5)
+        if background is not None:
+            await asyncio.gather(background, return_exceptions=True)
+        if self.integration is not None:
+            await self.integration.prepare_reload()
 
     async def uninstall(self) -> None:
         await self.shutdown()

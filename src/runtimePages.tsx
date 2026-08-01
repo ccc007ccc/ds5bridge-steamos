@@ -14,13 +14,11 @@ import type { ComponentProps } from "react";
 
 import type {
   RuntimeAudioStatus,
-  RuntimeStatus,
-  RuntimeTelemetry,
   Snapshot,
 } from "./types";
 import type { RuntimeMethod } from "./useSnapshot";
 
-type Control = (method: RuntimeMethod, params: Record<string, unknown>) => Promise<void>;
+export type Control = (method: RuntimeMethod, params: Record<string, unknown>) => Promise<void>;
 
 export interface RuntimePageProps {
   snapshot: Snapshot;
@@ -52,26 +50,7 @@ function Notice({ children }: { children: string }) {
   );
 }
 
-function statusLabel(status: RuntimeStatus | null): string {
-  switch (status?.state) {
-    case "no_controller": return "等待蓝牙 DualSense";
-    case "available": return "手柄已连接，等待桥接";
-    case "bridged": return "正在桥接";
-    case "blocked": return "桥接被阻止";
-    default: return "暂无运行数据";
-  }
-}
-
-function linkLabel(telemetry: RuntimeTelemetry | null): string {
-  switch (telemetry?.link) {
-    case "good": return "良好";
-    case "fair": return "一般";
-    case "poor": return "较差";
-    default: return "暂无数据";
-  }
-}
-
-function DeferredSlider({
+export function DeferredSlider({
   value,
   disabled,
   onCommit,
@@ -107,64 +86,6 @@ function RuntimeUnavailable({ snapshot, requestError }: { snapshot: Snapshot; re
   if (requestError) return <Notice>{requestError}</Notice>;
   if (snapshot.integration.state === "running" && snapshot.integration.runtime.status) return null;
   return <Notice>请先在侧栏启用 DS5Bridge；runtime 运行后才能读取和修改这些设置。</Notice>;
-}
-
-export function ControllerPage({ snapshot, busy, control, requestError }: RuntimePageProps) {
-  const runtime = snapshot.integration.runtime;
-  const status = runtime.status;
-  const telemetry = runtime.telemetry;
-  const disabled = busy || !status || snapshot.integration.state !== "running";
-  const controller = status?.controller;
-  return (
-    <DialogBody>
-      <RuntimeUnavailable requestError={requestError} snapshot={snapshot} />
-      <DialogControlsSection>
-        <DialogControlsSectionHeader>手柄状态</DialogControlsSectionHeader>
-        <Field label="桥接状态">{statusLabel(status)}</Field>
-        {status?.real_mac ? <Field label="实体地址">{status.real_mac}</Field> : null}
-        {status?.virtual_mac ? <Field label="虚拟地址">{status.virtual_mac}</Field> : null}
-        {status?.reason ? <Field label="阻止原因">{status.reason}</Field> : null}
-        {status?.state === "bridged" && telemetry ? (
-          <>
-            <Field label="输入采样率">{telemetry.rate_hz > 0 ? `${telemetry.rate_hz.toFixed(1)} Hz` : "正在采样"}</Field>
-            <Field label="蓝牙链路">{linkLabel(telemetry)}</Field>
-            <Field label="停顿">{`${telemetry.stalls_per_second.toFixed(1)} 次/秒`}</Field>
-          </>
-        ) : null}
-      </DialogControlsSection>
-      <DialogControlsSection>
-        <DialogControlsSectionHeader>输入</DialogControlsSectionHeader>
-        <DropdownItem
-          label="USB 输入轮询"
-          description="实时模式延迟最低；固定模式便于兼容或诊断。"
-          disabled={disabled}
-          rgOptions={(status?.input.poll_mode_choices ?? ["250", "500", "realtime"]).map((mode) => ({
-            data: mode,
-            label: mode === "realtime" ? "实时" : `${mode} Hz`,
-          }))}
-          selectedOption={status?.input.poll_mode ?? "realtime"}
-          onChange={(option) => void control("input.poll", { mode: option.data })}
-        />
-        {controller ? (
-          <DeferredSlider
-            label="无操作自动断开"
-            value={controller.idle_disconnect_minutes}
-            min={controller.idle_disconnect_min_minutes}
-            max={controller.idle_disconnect_max_minutes}
-            step={controller.idle_disconnect_step_minutes}
-            valueSuffix=" 分钟"
-            showValue
-            resetValue={0}
-            disabled={disabled}
-            onCommit={(value) => void control("controller.idle_disconnect", { minutes: value })}
-          />
-        ) : null}
-        <DialogButton disabled={disabled} onClick={() => void control("settings.reset", { scope: "input" })}>
-          恢复输入与反馈默认值
-        </DialogButton>
-      </DialogControlsSection>
-    </DialogBody>
-  );
 }
 
 function TrimSlider({
@@ -273,18 +194,19 @@ export function AudioHapticsPage({ snapshot, busy, control, requestError }: Runt
         {audio ? (
           <>
             <DeferredSlider
-              label="手柄扬声器硬件增益"
-              value={audio.speaker_hardware_gain}
-              min={0}
-              max={audio.speaker_hardware_gain_max}
-              step={1}
+              label="扬声器增益"
+              value={audio.trim.speaker_mb / 100}
+              min={audio.trim.min_mb / 100}
+              max={audio.trim.max_mb / 100}
+              step={audio.trim.step_mb / 100}
+              valueSuffix=" dB"
               showValue
               resetValue={0}
               disabled={disabled}
-              onCommit={(value) => void control("controller.tuning", { speaker_hardware_gain: value })}
+              onCommit={(value) => void control("audio.trim", { speaker_mb: Math.round(value * 100) })}
             />
             <DeferredSlider
-              label="音频队列"
+              label="音频缓冲"
               value={audio.buffer_len}
               min={audio.buffer_len_min}
               max={audio.buffer_len_max}

@@ -100,9 +100,32 @@ class CommandRunner:
         except ProcessLookupError:
             return
 
-    async def cancel_all(self) -> None:
+    @staticmethod
+    def _kill(process: asyncio.subprocess.Process) -> None:
+        if process.returncode is not None:
+            return
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            return
+
+    async def _stop_process(
+        self,
+        process: asyncio.subprocess.Process,
+        *,
+        grace_seconds: float = 1.0,
+    ) -> None:
+        self._terminate(process)
+        try:
+            await asyncio.wait_for(asyncio.shield(process.wait()), timeout=grace_seconds)
+        except TimeoutError:
+            self._kill(process)
+            await process.wait()
+
+    async def cancel_all(self, *, grace_seconds: float = 1.0) -> None:
         processes = list(self._processes)
-        for process in processes:
-            self._terminate(process)
         if processes:
-            await asyncio.gather(*(process.wait() for process in processes), return_exceptions=True)
+            await asyncio.gather(
+                *(self._stop_process(process, grace_seconds=grace_seconds) for process in processes),
+                return_exceptions=True,
+            )

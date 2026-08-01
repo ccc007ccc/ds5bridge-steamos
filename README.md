@@ -11,7 +11,7 @@ The current Stage 7 test release deliberately has a narrow platform scope:
 - persistent, recoverable task progress;
 - state-driven Quick Access status with a full-screen advanced interface;
 - one transactional switch for modules, the BlueZ hook and runtime;
-- controller, feedback, audio and microphone controls from protocol 18;
+- controller, feedback, audio and microphone controls from protocol 19;
 - transactional install and update;
 - explicit module-file deletion;
 - complete `_uninstall` cleanup through Decky Loader.
@@ -47,7 +47,7 @@ distrobox enter dev -- bash -lc '
 ```
 
 `pnpm package` verifies and stages the pinned kernel and runtime payloads, builds
-the Decky frontend, and writes `out/ds5bridge-steamos-0.2.1.zip`. Ordinary tests and
+the Decky frontend, and writes `out/ds5bridge-steamos-0.2.2.zip`. Ordinary tests and
 the manual local-build integration test never load or unload host modules.
 
 To exercise the real SteamOS builder without loading modules:

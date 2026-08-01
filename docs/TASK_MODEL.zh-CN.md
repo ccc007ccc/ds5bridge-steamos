@@ -47,7 +47,8 @@ stop_bridge → preflight → unload_modules → delete_bundles → cleanup
 ## 恢复
 
 - Loader/系统重启中断构建：标为 `interrupted`，清理工作区并核对 bundle 收据；
-- 插件重载时总开关为开：重新执行幂等启用事务；
+- 插件重载：旧实例只快速停止 runtime；新实例在总开关为开时幂等接管，为关时完整
+  清理中断遗留状态；
 - runtime 意外退出：状态订阅立即转为错误，不伪装成仍在运行；
 - 更新构建失败：恢复上一 bundle，并尽力恢复原运行状态；
 - 无法证明模块、进程或系统文件所有权：停止操作并保留可诊断状态。

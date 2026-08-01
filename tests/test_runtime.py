@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from ds5bridge_steamos.errors import PluginError
 from ds5bridge_steamos.runtime import PROTOCOL_VERSION, RuntimePayload, RuntimeProcess
@@ -132,6 +133,64 @@ class RuntimeControlTests(unittest.IsolatedAsyncioTestCase):
 
             with self.assertRaisesRegex(PluginError, "不允许调用"):
                 await process.control("run.shell", {})
+
+    async def test_receipt_can_own_an_older_runtime_after_plugin_update(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            old_digest = "1" * 64
+            current_digest = "2" * 64
+            process = RuntimeProcess(
+                SimpleNamespace(
+                    version="new",
+                    descriptor=lambda _: {"sha256": current_digest},
+                ),  # type: ignore[arg-type]
+                root,
+                root / "state",
+            )
+            process.receipt_path.write_text(
+                json.dumps(
+                    {
+                        "schema": 1,
+                        "pid": 1234,
+                        "start_ticks": 5678,
+                        "executable_sha256": old_digest,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            process._proc_start_ticks = lambda _: 5678  # type: ignore[method-assign]
+
+            with patch("ds5bridge_steamos.runtime.sha256_file", return_value=old_digest):
+                self.assertEqual(process._owned_receipt_pid(), 1234)
+
+    async def test_reload_timeout_preserves_receipt_for_the_next_instance(self) -> None:
+        class SlowProcess:
+            pid = 1234
+            returncode = None
+
+            async def wait(self) -> int:
+                await asyncio.Future()
+                return 0
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            process = RuntimeProcess(
+                SimpleNamespace(version="test"),  # type: ignore[arg-type]
+                root,
+                root / "state",
+            )
+            process.process = SlowProcess()  # type: ignore[assignment]
+            process.running = True
+            process.receipt_path.write_text("{}", encoding="utf-8")
+
+            with (
+                patch("ds5bridge_steamos.runtime.os.kill"),
+                patch("ds5bridge_steamos.runtime.RELOAD_STOP_TIMEOUT_SECONDS", 0.01),
+            ):
+                await process.stop_for_reload()
+
+            self.assertTrue(process.receipt_path.exists())
+            self.assertFalse(process.running)
 
 
 if __name__ == "__main__":

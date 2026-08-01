@@ -70,6 +70,10 @@ class FakeRuntime:
         self.events.append("stop")
         self.running = False
 
+    async def stop_for_reload(self) -> None:
+        self.events.append("reload_stop")
+        self.running = False
+
     async def request(self, _: str) -> dict[str, object]:
         self.events.append("status")
         return {"state": "no_controller"}
@@ -81,7 +85,7 @@ class FakeRuntime:
         return {
             "state": "running" if self.running else "stopped",
             "version": "test",
-            "protocol_version": 18,
+            "protocol_version": 19,
             "pid": None,
             "status": None,
             "telemetry": None,
@@ -213,6 +217,30 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
                 any(call[-3:] == ["--now", "ds5bridge.service"] or "disable" in call for call in runner.calls)
             )
             self.assertTrue(integration.paths.systemd_dropin.read_text().startswith(HOOK_MARKER))
+
+    async def test_update_atomically_replaces_an_owned_older_hook(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            integration, _, _, _ = fixture(Path(temporary))
+            integration._ensure_owned_roots()
+            hook = integration.paths.run_root / "hook/libds5bridge_bluez_hook.so"
+            hook.parent.mkdir(mode=0o755)
+            hook.write_bytes(b"older-hook")
+            hook.chmod(0o444)
+
+            integration._install_hook_files()
+
+            self.assertEqual(hook.read_bytes(), b"hook")
+            self.assertEqual(hook.stat().st_mode & 0o777, 0o444)
+
+    async def test_reload_stops_only_runtime(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            integration, runner, lifecycle, runtime = fixture(Path(temporary))
+
+            await integration.prepare_reload()
+
+            self.assertEqual(runtime.events, ["reload_stop"])
+            self.assertEqual(lifecycle.events, [])
+            self.assertEqual(runner.calls, [])
 
 
 if __name__ == "__main__":

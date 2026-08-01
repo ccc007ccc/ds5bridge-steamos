@@ -70,11 +70,10 @@ class Plugin:
 
     async def _unload(self) -> None:
         if self.manager is not None:
-            await self.manager.shutdown()
+            await self.manager.prepare_reload()
 
     async def _uninstall(self) -> None:
         if self.manager is not None:
-            await self.manager.shutdown()
             token = await asyncio.to_thread(
                 schedule_cleanup,
                 self.manager.plugin_dir,

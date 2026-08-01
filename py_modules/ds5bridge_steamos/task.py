@@ -40,6 +40,15 @@ class TaskStore:
             return self.idle()
         if not isinstance(value, dict) or value.get("schema") != 1:
             raise PluginError("invalid_task", "任务状态格式无效")
+        if (
+            value.get("kind") == "enable_bridge"
+            and value.get("status") == "succeeded"
+            and value.get("message") == "DS5Bridge 已启用，正在等待或桥接手柄"
+        ):
+            value = dict(value)
+            value["message"] = "DS5Bridge 已启用"
+            value["updated_at"] = _now()
+            atomic_write_json(self.path, value)
         return value
 
     @staticmethod

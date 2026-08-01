@@ -61,8 +61,17 @@ class FakeIntegration:
         del unload_modules, stage
         self.events.append("disable")
 
+    async def enable(self, stage: object = None) -> None:
+        del stage
+        self.events.append("enable")
+        self.runtime.running = True
+        self.state = "running"
+
     async def remove_persistent_integration(self) -> None:
         self.events.append("delete_integration")
+
+    async def prepare_reload(self) -> None:
+        self.events.append("prepare_reload")
 
     def snapshot(self, desired_enabled: bool) -> dict[str, object]:
         return {
@@ -72,7 +81,7 @@ class FakeIntegration:
             "runtime": {
                 "state": "stopped",
                 "version": "test",
-                "protocol_version": 18,
+                "protocol_version": 19,
                 "pid": None,
                 "status": None,
                 "telemetry": None,
@@ -85,6 +94,27 @@ class FakeIntegration:
 
 
 class ManagerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_enable_task_result_does_not_claim_a_live_controller_state(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            runtime = root / "runtime"
+            manager = ModuleManager(root / "plugin", runtime, "deck", "/home/deck")
+            events: list[str] = []
+            manager.host = fake_host()
+            manager.builder = SimpleNamespace()
+            manager.lifecycle = FakeLifecycle(events)  # type: ignore[assignment]
+            manager.integration = FakeIntegration(events)  # type: ignore[assignment]
+            manager.store = SimpleNamespace(active=lambda: (root / "bundle", {}))  # type: ignore[assignment]
+
+            manager.start_set_enabled(True)
+            background = manager.background
+            self.assertIsNotNone(background)
+            await background
+
+            self.assertEqual(events, ["enable"])
+            self.assertEqual(manager.task.snapshot["status"], "succeeded")
+            self.assertEqual(manager.task.snapshot["message"], "DS5Bridge 已启用")
+
     async def test_application_delete_keeps_builder_cache(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -175,6 +205,17 @@ class ManagerTests(unittest.IsolatedAsyncioTestCase):
 
             with self.assertRaisesRegex(PluginError, "另一个模块任务"):
                 await manager.load_ready()
+
+    async def test_loader_reload_does_not_disable_hook_or_unload_modules(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            manager = ModuleManager(root / "plugin", root / "runtime", "deck", "/home/deck")
+            events: list[str] = []
+            manager.integration = FakeIntegration(events)  # type: ignore[assignment]
+
+            await manager.prepare_reload()
+
+            self.assertEqual(events, ["prepare_reload"])
 
 
 if __name__ == "__main__":

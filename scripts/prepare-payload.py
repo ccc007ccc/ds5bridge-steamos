@@ -147,7 +147,7 @@ def prepare_runtime(config_path: Path, output: Path, offline_dir: Path | None) -
     if (
         config.get("schema") != 1
         or config.get("architecture") != "x86_64-unknown-linux-gnu"
-        or config.get("protocol_version") != 18
+        or config.get("protocol_version") != 19
         or not isinstance(files, dict)
     ):
         raise PayloadError("runtime pin is invalid")

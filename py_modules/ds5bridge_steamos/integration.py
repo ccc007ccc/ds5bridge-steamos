@@ -321,23 +321,63 @@ class BridgeIntegration:
         hook_root = self.paths.run_root / "hook"
         _secure_directory(hook_root, 0o755)
         destination = hook_root / "libds5bridge_bluez_hook.so"
-        if destination.exists():
-            if (
-                destination.is_symlink()
-                or not destination.is_file()
-                or sha256_file(destination)
-                != self.payload.descriptor("lib/libds5bridge_bluez_hook.so")["sha256"]
-            ):
-                raise PluginError("integration_conflict", "临时 BlueZ hook 与当前版本不匹配")
-        else:
-            temporary = hook_root / ".libds5bridge_bluez_hook.so.part"
-            with self.payload.hook.open("rb") as source, temporary.open("xb") as target:
+        try:
+            destination.lstat()
+            destination_exists = True
+        except FileNotFoundError:
+            destination_exists = False
+        if destination_exists:
+            self._validate_managed_hook(destination)
+            if sha256_file(destination) == self.payload.descriptor(
+                "lib/libds5bridge_bluez_hook.so"
+            )["sha256"]:
+                _write_exact(self.paths.systemd_dropin, self._hook_dropin())
+                return
+        descriptor, temporary_name = tempfile.mkstemp(
+            prefix=".libds5bridge_bluez_hook.so.",
+            dir=hook_root,
+        )
+        temporary = Path(temporary_name)
+        try:
+            os.fchmod(descriptor, 0o444)
+            with os.fdopen(descriptor, "wb", closefd=True) as target, self.payload.hook.open(
+                "rb"
+            ) as source:
                 shutil.copyfileobj(source, target, length=1024 * 1024)
                 target.flush()
                 os.fsync(target.fileno())
-            os.chmod(temporary, 0o444)
             os.replace(temporary, destination)
+        except BaseException:
+            temporary.unlink(missing_ok=True)
+            raise
         _write_exact(self.paths.systemd_dropin, self._hook_dropin())
+
+    def _validate_managed_hook(self, path: Path) -> None:
+        if read_json(self.paths.run_root / "owner.json", default=None) != OWNER:
+            raise PluginError("integration_conflict", "DS5Bridge 临时目录归属标记无效")
+        try:
+            metadata = path.lstat()
+        except OSError as error:
+            raise PluginError("integration_conflict", "无法核对临时 BlueZ hook", str(error)) from error
+        if (
+            not stat.S_ISREG(metadata.st_mode)
+            or stat.S_ISLNK(metadata.st_mode)
+            or metadata.st_uid != os.geteuid()
+            or metadata.st_nlink != 1
+            or metadata.st_mode & 0o022
+        ):
+            raise PluginError("integration_conflict", "临时 BlueZ hook 归属或权限无效")
+
+    def _remove_managed_hook(self) -> bool:
+        hook = self.paths.run_root / "hook/libds5bridge_bluez_hook.so"
+        try:
+            hook.lstat()
+        except FileNotFoundError:
+            return False
+        self._validate_managed_hook(hook)
+        hook.unlink()
+        hook.parent.rmdir()
+        return True
 
     async def _install_policies(self) -> None:
         udev_changed = _write_exact(self.paths.udev_rule, UDEV_RULE)
@@ -418,14 +458,7 @@ class BridgeIntegration:
                 if self.paths.udev_rule.exists():
                     _remove_exact(self.paths.udev_rule, UDEV_RULE)
                     await self._reload_udev()
-                hook = self.paths.run_root / "hook/libds5bridge_bluez_hook.so"
-                if hook.exists():
-                    if hook.is_symlink() or sha256_file(hook) != self.payload.descriptor(
-                        "lib/libds5bridge_bluez_hook.so"
-                    )["sha256"]:
-                        raise PluginError("integration_conflict", "临时 hook 回滚校验失败")
-                    hook.unlink()
-                    hook.parent.rmdir()
+                self._remove_managed_hook()
                 if restart_needed:
                     await self._restart_bluetooth(verify_hook=False)
             except PluginError as rollback:
@@ -461,14 +494,7 @@ class BridgeIntegration:
             if self.paths.udev_rule.exists():
                 _remove_exact(self.paths.udev_rule, UDEV_RULE)
                 await self._reload_udev()
-            hook = self.paths.run_root / "hook/libds5bridge_bluez_hook.so"
-            if hook.exists():
-                if hook.is_symlink() or sha256_file(hook) != self.payload.descriptor(
-                    "lib/libds5bridge_bluez_hook.so"
-                )["sha256"]:
-                    raise PluginError("integration_conflict", "拒绝删除归属不明的临时 hook")
-                hook.unlink()
-                hook.parent.rmdir()
+            self._remove_managed_hook()
             if hook_was_configured:
                 self._stage(stage, "restart_bluetooth", "重启蓝牙并恢复原始行为")
                 await self._restart_bluetooth(verify_hook=False)
@@ -490,6 +516,9 @@ class BridgeIntegration:
             self.state = "error"
             self._notify()
             raise
+
+    async def prepare_reload(self) -> None:
+        await self.runtime.stop_for_reload()
 
     async def control(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         result = await self.runtime.control(method, params)

@@ -15,10 +15,11 @@ from .errors import PluginError
 from .storage import atomic_write_json, ensure_directory, read_json
 from .task import sanitize_log
 
-PROTOCOL_VERSION = 18
+PROTOCOL_VERSION = 19
 MONITOR_HZ = 2
 START_TIMEOUT_SECONDS = 10.0
 STOP_TIMEOUT_SECONDS = 20.0
+RELOAD_STOP_TIMEOUT_SECONDS = 1.0
 MAX_RUNTIME_LOG_LINES = 100
 
 CONTROL_METHODS = {
@@ -251,13 +252,15 @@ class RuntimeProcess:
         receipt = read_json(self.receipt_path, default=None)
         if receipt is None:
             return None
+        receipt_digest = receipt.get("executable_sha256") if isinstance(receipt, dict) else None
         if (
             not isinstance(receipt, dict)
             or receipt.get("schema") != 1
             or not isinstance(receipt.get("pid"), int)
             or not isinstance(receipt.get("start_ticks"), int)
-            or receipt.get("executable_sha256")
-            != self.payload.descriptor("bin/ds5bridge-runtime").get("sha256")
+            or not isinstance(receipt_digest, str)
+            or len(receipt_digest) != 64
+            or any(character not in "0123456789abcdef" for character in receipt_digest)
         ):
             raise PluginError("runtime_conflict", "runtime 进程收据无效")
         pid = receipt["pid"]
@@ -272,8 +275,8 @@ class RuntimeProcess:
             digest = sha256_file(executable)
         except OSError as error:
             raise PluginError("runtime_conflict", "无法确认遗留 runtime 进程归属", str(error)) from error
-        if digest != receipt["executable_sha256"]:
-            raise PluginError("runtime_conflict", "遗留进程不是当前 DS5Bridge runtime")
+        if digest != receipt_digest:
+            raise PluginError("runtime_conflict", "遗留进程与 DS5Bridge runtime 收据不匹配")
         return pid
 
     async def _stop_pid(self, pid: int) -> None:
@@ -287,6 +290,19 @@ class RuntimeProcess:
                 return
             await asyncio.sleep(0.1)
         raise PluginError("runtime_stop_timeout", "runtime 未能在安全时限内停止")
+
+    async def _cancel_observers(self) -> None:
+        tasks = [self.monitor_task, self.watch_task, *self.log_tasks]
+        for task in tasks:
+            if task is not None and not task.done():
+                task.cancel()
+        await asyncio.gather(
+            *(task for task in tasks if task is not None),
+            return_exceptions=True,
+        )
+        self.monitor_task = None
+        self.watch_task = None
+        self.log_tasks = []
 
     async def _consume(self, stream: asyncio.StreamReader | None) -> None:
         if stream is None:
@@ -464,18 +480,59 @@ class RuntimeProcess:
                 await self._stop_pid(pid)
 
         self.running = False
-        for task in [self.monitor_task, self.watch_task, *self.log_tasks]:
-            if task is not None and not task.done():
-                task.cancel()
-        await asyncio.gather(
-            *(task for task in [self.monitor_task, self.watch_task, *self.log_tasks] if task is not None),
-            return_exceptions=True,
-        )
-        self.monitor_task = None
-        self.watch_task = None
-        self.log_tasks = []
+        await self._cancel_observers()
         self.process = None
         self.receipt_path.unlink(missing_ok=True)
+        self.status = None
+        self.telemetry = None
+        self.error = None
+        self.stopping = False
+        self._notify()
+
+    async def stop_for_reload(self) -> None:
+        """Stop only the plugin-owned runtime inside Decky's short reload window.
+
+        Hook, Bluetooth and module teardown belongs to an explicit user stop or
+        deferred uninstall.  A receipt is deliberately retained when the child
+        has not exited yet, so the next plugin instance can safely finish the
+        cross-version handover instead of losing ownership of an orphan.
+        """
+
+        self.stopping = True
+        process = self.process
+        pid = process.pid if process is not None and process.returncode is None else None
+        if pid is None:
+            pid = self._owned_receipt_pid()
+        exited = pid is None
+        if pid is not None:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                exited = True
+            else:
+                if process is not None and process.pid == pid:
+                    try:
+                        await asyncio.wait_for(
+                            process.wait(),
+                            timeout=RELOAD_STOP_TIMEOUT_SECONDS,
+                        )
+                        exited = True
+                    except TimeoutError:
+                        exited = False
+                else:
+                    deadline = time.monotonic() + RELOAD_STOP_TIMEOUT_SECONDS
+                    while time.monotonic() < deadline:
+                        if self._proc_start_ticks(pid) is None:
+                            exited = True
+                            break
+                        await asyncio.sleep(0.05)
+        if exited:
+            self.receipt_path.unlink(missing_ok=True)
+        else:
+            self._log("runtime 正在退出；保留进程收据供新版插件接管")
+        self.running = False
+        await self._cancel_observers()
+        self.process = None
         self.status = None
         self.telemetry = None
         self.error = None

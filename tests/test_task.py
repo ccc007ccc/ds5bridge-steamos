@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 
 from ds5bridge_steamos.errors import PluginError
+from ds5bridge_steamos.storage import atomic_write_json
 from ds5bridge_steamos.task import MAX_LOG_LINES, TaskStore, sanitize_log
 
 
@@ -35,6 +36,22 @@ class TaskStoreTests(unittest.TestCase):
         value = sanitize_log("GET https://example.test/a?token=secret API_TOKEN=secret")
         self.assertNotIn("secret", value)
         self.assertIn("<redacted>", value)
+
+    def test_old_enable_result_is_migrated_away_from_live_controller_claim(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "task.json"
+            legacy = TaskStore.idle()
+            legacy.update(
+                kind="enable_bridge",
+                status="succeeded",
+                message="DS5Bridge 已启用，正在等待或桥接手柄",
+            )
+            atomic_write_json(path, legacy)
+
+            store = TaskStore(path)
+
+            self.assertEqual(store.snapshot["message"], "DS5Bridge 已启用")
+            self.assertEqual(TaskStore(path).snapshot["message"], "DS5Bridge 已启用")
 
 
 if __name__ == "__main__":

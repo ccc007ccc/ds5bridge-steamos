@@ -8,18 +8,17 @@ import {
   SidebarNavigation,
   SteamSpinner,
 } from "@decky/ui";
-import { FaGamepad, FaListAlt, FaMicrochip, FaTrash, FaVolumeUp } from "react-icons/fa";
+import { FaListAlt, FaMicrochip, FaTrash, FaVolumeUp } from "react-icons/fa";
 
 import { moduleStateLabel, shortRevision } from "./format";
 import { ActionContent, confirmDelete, primaryAction } from "./moduleActions";
 import { TaskLog, TaskSummary } from "./taskView";
-import { AudioHapticsPage, ControllerPage } from "./runtimePages";
+import { AudioHapticsPage } from "./runtimePages";
 import type { Snapshot } from "./types";
 import { useSnapshot } from "./useSnapshot";
 
 export const FULL_PAGE_ROUTE = "/ds5bridge";
-export const FULL_PAGE_CONTROLLER_ROUTE = `${FULL_PAGE_ROUTE}/controller`;
-const FULL_PAGE_AUDIO_ROUTE = `${FULL_PAGE_ROUTE}/audio`;
+export const FULL_PAGE_AUDIO_ROUTE = `${FULL_PAGE_ROUTE}/audio`;
 export const FULL_PAGE_MODULE_ROUTE = `${FULL_PAGE_ROUTE}/modules`;
 const FULL_PAGE_TASK_ROUTE = `${FULL_PAGE_ROUTE}/tasks`;
 
@@ -139,12 +138,6 @@ export function FullPage() {
   return (
     <SidebarNavigation
       pages={[
-        {
-          content: <ControllerPage busy={busy} control={state.control} requestError={state.requestError} snapshot={state.snapshot} />,
-          icon: <FaGamepad />,
-          route: FULL_PAGE_CONTROLLER_ROUTE,
-          title: "手柄",
-        },
         {
           content: <AudioHapticsPage busy={busy} control={state.control} requestError={state.requestError} snapshot={state.snapshot} />,
           icon: <FaVolumeUp />,

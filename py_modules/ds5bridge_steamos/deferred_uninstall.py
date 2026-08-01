@@ -145,16 +145,16 @@ def schedule_cleanup(
 def cancel_cleanup(runtime_dir: Path) -> str | None:
     marker_path = runtime_dir / MARKER_FILE
     marker = read_json(marker_path, default=None)
-    if marker is None:
-        return None
-    if (
-        not isinstance(marker, dict)
-        or marker.get("schema") != 1
-        or not isinstance(marker.get("token"), str)
-    ):
-        raise PluginError("invalid_uninstall_state", "延迟卸载状态无效")
-    token = marker["token"]
-    marker_path.unlink()
+    token: str | None = None
+    if marker is not None:
+        if (
+            not isinstance(marker, dict)
+            or marker.get("schema") != 1
+            or not isinstance(marker.get("token"), str)
+        ):
+            raise PluginError("invalid_uninstall_state", "延迟卸载状态无效")
+        token = marker["token"]
+        marker_path.unlink()
     pending = runtime_dir / PENDING_DIRECTORY
     if pending.exists():
         thaw_tree(pending)

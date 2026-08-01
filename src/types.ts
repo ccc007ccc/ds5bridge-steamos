@@ -70,6 +70,7 @@ export interface RuntimeControllerStatus {
 }
 
 export interface RuntimeAudioTrimStatus {
+  speaker_mb: number;
   speaker_left_mb: number;
   speaker_right_mb: number;
   haptics_left_mb: number;
