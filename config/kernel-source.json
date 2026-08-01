@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "repository": "ccc007ccc/ds5bridge-kernel",
+  "source": {
+    "release_tag": "kernel-local-build-source-0004",
+    "revision": "847d6bc40cbd4a5806aba99f29b2950d9db346ea",
+    "plan_file": "ds5bridge-local-build-plan.json",
+    "plan_sha256": "97b9c9b98d602f870b0e389e24be29b4a2f8f64199cc85e06390da0896f999f3",
+    "archive_file": "ds5bridge-kernel-source.tar.zst",
+    "archive_sha256": "d1804bb55f1c05fc5ba0376b5a78744f2c0227f7b621effefd97b2d9e8e5bda4",
+    "archive_size": 126999
+  },
+  "builder": {
+    "release_tag": "kernel-local-build-builder-0001",
+    "descriptor_file": "ds5bridge-steamos-builder.json",
+    "descriptor_sha256": "53dc9c359e1cb580ae93faf708b21de12daccc57d11ccb7f9bbd0b494c5cd038",
+    "archive_file": "ds5bridge-steamos-builder-x86_64.oci.tar.zst",
+    "archive_sha256": "d0f27e8a863d8f9dafcd5a0d8ecf7b2f86c7757faee320e8e2a24f8bec0794e6",
+    "archive_size": 831747370,
+    "uncompressed_sha256": "2f7cecc833ba82fd85f93fdaa8197739752cd0851155a241396371990d4c5164",
+    "uncompressed_size": 838662656,
+    "image": "localhost/ds5bridge-steamos-builder:6797ef2b80e40e1e",
+    "context_sha256": "6797ef2b80e40e1e973da2f4b9f0f73f5ab2ae4b90b837801070b7cf000fbb18"
+  }
+}
