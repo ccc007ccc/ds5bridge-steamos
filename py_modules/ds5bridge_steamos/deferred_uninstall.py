@@ -439,7 +439,7 @@ async def _run_cleanup(
     runner = CommandRunner()
     store = ModuleStore(runtime_dir)
     lifecycle = ModuleLifecycle(store, runner, CommandPaths())
-    paths = IntegrationPaths()
+    paths = IntegrationPaths.for_user_home(decky_user_home)
 
     runtime_payload: RuntimePayload | None = None
     try:
@@ -485,9 +485,22 @@ async def _run_cleanup(
         failures.append("删除 builder 镜像与下载缓存: 无法确认主机或 builder 身份")
 
     if host is not None and runtime_payload is not None:
-        integration = BridgeIntegration(host, runtime_payload, store, lifecycle, runner)
+        integration = BridgeIntegration(
+            host,
+            runtime_payload,
+            store,
+            lifecycle,
+            runner,
+            paths,
+        )
         await attempt("删除持久系统集成", integration.remove_persistent_integration())
-    elif paths.run_root.exists() or paths.state_root.exists() or paths.wireplumber_rule.exists():
+    elif (
+        paths.run_root.exists()
+        or paths.state_root.exists()
+        or paths.wireplumber_rule.exists()
+        or paths.wireplumber_script.exists()
+        or paths.legacy_wireplumber_script.exists()
+    ):
         failures.append("删除持久系统集成: 无法确认主机或 runtime 身份")
 
     if failures:

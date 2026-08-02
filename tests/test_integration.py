@@ -11,7 +11,10 @@ from ds5bridge_steamos.integration import (
     HOOK_MARKER,
     IntegrationPaths,
     UDEV_RULE,
+    WIREPLUMBER_PROFILE_SCRIPT,
+    WIREPLUMBER_PROFILE_SCRIPT_V1,
     WIREPLUMBER_RULE,
+    WIREPLUMBER_RULE_V1,
 )
 from ds5bridge_steamos.platform import CommandPaths
 from ds5bridge_steamos.runner import CommandResult
@@ -51,8 +54,10 @@ class FakeRunner:
                 self.dropin_path is not None
                 and self.dropin_path.exists()
                 and self.hook_path is not None
+                and self.hook_path.exists()
             ):
-                value = f"7f000000-7f001000 r--p 0 00:00 0 {self.hook_path}\n"
+                inode = self.hook_path.stat().st_ino
+                value = f"7f000000-7f001000 r--p 0 00:00 {inode} {self.hook_path}\n"
             self.maps_path.write_text(value, encoding="utf-8")
         return CommandResult("", "", 0)
 
@@ -152,6 +157,8 @@ def fixture(
         systemd_dropin=root / "run/systemd/bluetooth.service.d/90-ds5bridge-steamos.conf",
         udev_rule=root / "run/udev/90-ds5bridge-steamos.rules",
         wireplumber_rule=root / "etc/wireplumber/90-ds5bridge-steamos.conf",
+        wireplumber_script=root / "home/deck/.local/share/wireplumber/scripts/ds5bridge-profile.lua",
+        legacy_wireplumber_script=root / "etc/wireplumber/scripts/ds5bridge-profile.lua",
         legacy_service=root / "etc/systemd/ds5bridge.service",
         legacy_hook=root / "etc/systemd/bluetooth.service.d/50-ds5bridge-hook.conf",
         legacy_wireplumber=root / "etc/wireplumber/90-ds5bridge-usb-audio.conf",
@@ -206,6 +213,10 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(integration.paths.systemd_dropin.is_file())
             self.assertEqual(integration.paths.udev_rule.read_text(), UDEV_RULE)
             self.assertEqual(integration.paths.wireplumber_rule.read_text(), WIREPLUMBER_RULE)
+            self.assertEqual(
+                integration.paths.wireplumber_script.read_text(),
+                WIREPLUMBER_PROFILE_SCRIPT,
+            )
             self.assertTrue(any("restart" in call for call in runner.calls))
 
             await integration.disable()
@@ -215,6 +226,52 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(integration.paths.systemd_dropin.exists())
             self.assertFalse(integration.paths.udev_rule.exists())
             self.assertTrue(integration.paths.wireplumber_rule.exists())
+            self.assertTrue(integration.paths.wireplumber_script.exists())
+
+    async def test_enable_upgrades_the_owned_wireplumber_v1_rule(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            integration, _, _, _ = fixture(Path(temporary))
+            integration.paths.wireplumber_rule.parent.mkdir(parents=True)
+            integration.paths.wireplumber_rule.write_text(WIREPLUMBER_RULE_V1)
+
+            await integration.enable()
+
+            self.assertEqual(integration.paths.wireplumber_rule.read_text(), WIREPLUMBER_RULE)
+            self.assertEqual(
+                integration.paths.wireplumber_script.read_text(),
+                WIREPLUMBER_PROFILE_SCRIPT,
+            )
+
+    async def test_enable_moves_the_profile_script_out_of_the_config_tree(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            integration, _, _, _ = fixture(Path(temporary))
+            integration.paths.legacy_wireplumber_script.parent.mkdir(parents=True)
+            integration.paths.legacy_wireplumber_script.write_text(
+                WIREPLUMBER_PROFILE_SCRIPT_V1
+            )
+
+            await integration.enable()
+
+            self.assertFalse(integration.paths.legacy_wireplumber_script.exists())
+            self.assertEqual(
+                integration.paths.wireplumber_script.read_text(),
+                WIREPLUMBER_PROFILE_SCRIPT,
+            )
+
+    async def test_enable_upgrades_the_owned_profile_script(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            integration, _, _, _ = fixture(Path(temporary))
+            integration.paths.wireplumber_script.parent.mkdir(parents=True)
+            integration.paths.wireplumber_script.write_text(
+                WIREPLUMBER_PROFILE_SCRIPT_V1
+            )
+
+            await integration.enable()
+
+            self.assertEqual(
+                integration.paths.wireplumber_script.read_text(),
+                WIREPLUMBER_PROFILE_SCRIPT,
+            )
 
     async def test_failed_runtime_start_rolls_back_hook_and_modules(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -280,10 +337,28 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
             hook.write_bytes(b"older-hook")
             hook.chmod(0o444)
 
-            integration._install_hook_files()
+            changed = integration._install_hook_files()
 
+            self.assertTrue(changed)
             self.assertEqual(hook.read_bytes(), b"hook")
             self.assertEqual(hook.stat().st_mode & 0o777, 0o444)
+
+    async def test_reload_reuses_the_current_hook_without_restarting_bluetooth(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            integration, runner, _, runtime = fixture(Path(temporary))
+            await integration.enable()
+            runner.calls.clear()
+            integration.state = "disabled"
+            runtime.running = False
+
+            await integration.enable()
+
+            bluetooth_restarts = [
+                call
+                for call in runner.calls
+                if call[-2:] == ["restart", "bluetooth.service"]
+            ]
+            self.assertEqual(bluetooth_restarts, [])
 
     async def test_reload_stops_only_runtime(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -312,6 +387,8 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
 
             self.assertFalse(integration.paths.run_root.exists())
             self.assertFalse(integration.paths.state_root.exists())
+            self.assertFalse(integration.paths.wireplumber_rule.exists())
+            self.assertFalse(integration.paths.wireplumber_script.exists())
 
 
 if __name__ == "__main__":

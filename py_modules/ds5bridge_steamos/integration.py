@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import os
 import shutil
 import stat
@@ -41,7 +42,8 @@ DISABLE_STAGES = (
 OWNER = {"schema": 1, "product": "ds5bridge-steamos"}
 HOOK_MARKER = "# DS5Bridge SteamOS managed hook v1\n"
 UDEV_MARKER = "# DS5Bridge SteamOS managed audio rule v1\n"
-WIREPLUMBER_MARKER = "# DS5Bridge SteamOS managed WirePlumber rule v1\n"
+WIREPLUMBER_MARKER = "# DS5Bridge SteamOS managed WirePlumber rule v2\n"
+WIREPLUMBER_SCRIPT_MARKER = "-- DS5Bridge SteamOS managed profile policy v2\n"
 
 UDEV_RULE = (
     UDEV_MARKER
@@ -49,7 +51,7 @@ UDEV_RULE = (
     + 'ENV{ACP_IGNORE}="1", ENV{PULSE_IGNORE}="1"\n'
 )
 
-WIREPLUMBER_RULE = WIREPLUMBER_MARKER + """monitor.alsa.rules = [
+WIREPLUMBER_RULE_V1 = "# DS5Bridge SteamOS managed WirePlumber rule v1\n" + """monitor.alsa.rules = [
   {
     matches = [
       {
@@ -69,6 +71,128 @@ WIREPLUMBER_RULE = WIREPLUMBER_MARKER + """monitor.alsa.rules = [
 ]
 """
 
+WIREPLUMBER_RULE = WIREPLUMBER_MARKER + """wireplumber.components = [
+  {
+    name = ds5bridge-profile.lua
+    type = script/lua
+    provides = hooks.device.profile.ds5bridge
+  }
+]
+
+wireplumber.profiles = {
+  main = {
+    hooks.device.profile.ds5bridge = required
+  }
+}
+
+monitor.alsa.rules = [
+  {
+    matches = [
+      {
+        node.name = "~alsa_output.*"
+        alsa.long_card_name = "~.*usb-ds5bridge-v.*"
+        api.alsa.pcm.stream = "playback"
+        device.profile.name = "~HiFi: (Speaker|Headphones): sink"
+      }
+    ]
+    actions = {
+      update-props = {
+        device.bus = "ds5bridge-route"
+        sysfs.path = ""
+      }
+    }
+  }
+]
+"""
+
+WIREPLUMBER_PROFILE_SCRIPT_V1 = "-- DS5Bridge SteamOS managed profile policy v1\n" + """cutils = require ("common-utils")
+log = Log.open_topic ("s-ds5bridge")
+
+SimpleEventHook {
+  name = "device/find-ds5bridge-profile",
+  after = "device/find-stored-profile",
+  before = "device/find-preferred-profile",
+  interests = {
+    EventInterest {
+      Constraint { "event.type", "=", "select-profile" },
+    },
+  },
+  execute = function (event)
+    local device = event:get_subject ()
+    local long_name = device.properties["alsa.long_card_name"] or ""
+    if not string.find (long_name, "usb-ds5bridge-v", 1, true) then
+      return
+    end
+
+    local headphones = nil
+    local speaker = nil
+    for param in device:iterate_params ("EnumProfile") do
+      local profile = cutils.parseParam (param, "EnumProfile")
+      if profile and profile.available == "yes" then
+        if string.find (profile.name, "Headphones", 1, true) then
+          headphones = profile
+          break
+        elseif not speaker and string.find (profile.name, "Speaker", 1, true) then
+          speaker = profile
+        end
+      end
+    end
+
+    local selected = headphones or speaker
+    if selected then
+      log:info (device, "DS5Bridge selected profile '" .. selected.name .. "'")
+      event:set_data ("selected-profile", selected)
+    end
+  end
+}:register ()
+"""
+
+WIREPLUMBER_PROFILE_SCRIPT = WIREPLUMBER_SCRIPT_MARKER + """cutils = require ("common-utils")
+log = Log.open_topic ("s-ds5bridge")
+
+SimpleEventHook {
+  name = "device/find-ds5bridge-profile",
+  after = "device/find-stored-profile",
+  before = "device/find-preferred-profile",
+  interests = {
+    EventInterest {
+      Constraint { "event.type", "=", "select-profile" },
+    },
+  },
+  execute = function (event)
+    local device = event:get_subject ()
+    local long_name = device.properties["alsa.long_card_name"] or ""
+    if not string.find (long_name, "usb-ds5bridge-v", 1, true) then
+      return
+    end
+
+    local headset = nil
+    local headphones = nil
+    local speaker = nil
+    for param in device:iterate_params ("EnumProfile") do
+      local profile = cutils.parseParam (param, "EnumProfile")
+      if profile and profile.available == "yes" then
+        if string.find (profile.name, "Headphones", 1, true) then
+          if string.find (profile.name, "Headset", 1, true) then
+            headset = profile
+          elseif not headphones then
+            headphones = profile
+          end
+        elseif not speaker and string.find (profile.name, "Speaker", 1, true) then
+          speaker = profile
+        end
+      end
+    end
+
+    local selected = headset or headphones or speaker
+    if selected then
+      log:info (device, "DS5Bridge selected profile '" .. selected.name .. "'")
+      event:set_data ("selected-profile", selected)
+    end
+  end
+}:register ()
+"""
+
 
 @dataclass(frozen=True)
 class IntegrationPaths:
@@ -81,6 +205,12 @@ class IntegrationPaths:
     wireplumber_rule: Path = Path(
         "/etc/xdg/wireplumber/wireplumber.conf.d/90-ds5bridge-steamos.conf"
     )
+    wireplumber_script: Path = Path(
+        "/home/deck/.local/share/wireplumber/scripts/ds5bridge-profile.lua"
+    )
+    legacy_wireplumber_script: Path = Path(
+        "/etc/xdg/wireplumber/scripts/ds5bridge-profile.lua"
+    )
     legacy_service: Path = Path("/etc/systemd/system/ds5bridge.service")
     legacy_hook: Path = Path(
         "/etc/systemd/system/bluetooth.service.d/50-ds5bridge-hook.conf"
@@ -89,6 +219,15 @@ class IntegrationPaths:
         "/etc/xdg/wireplumber/wireplumber.conf.d/90-ds5bridge-usb-audio.conf"
     )
     proc_root: Path = Path("/proc")
+
+    @classmethod
+    def for_user_home(cls, user_home: str) -> IntegrationPaths:
+        return cls(
+            wireplumber_script=(
+                Path(user_home)
+                / ".local/share/wireplumber/scripts/ds5bridge-profile.lua"
+            )
+        )
 
 
 def _secure_directory(path: Path, mode: int = 0o700) -> None:
@@ -104,7 +243,13 @@ def _secure_directory(path: Path, mode: int = 0o700) -> None:
     os.chmod(path, mode)
 
 
-def _write_exact(path: Path, value: str, mode: int = 0o644) -> bool:
+def _write_exact(
+    path: Path,
+    value: str,
+    mode: int = 0o644,
+    *,
+    previous: tuple[str, ...] = (),
+) -> bool:
     encoded = value.encode("utf-8")
     try:
         metadata = path.lstat()
@@ -119,7 +264,8 @@ def _write_exact(path: Path, value: str, mode: int = 0o644) -> bool:
             raise PluginError("integration_conflict", f"无法读取系统集成文件：{path}", str(error)) from error
         if current == encoded:
             return False
-        raise PluginError("integration_conflict", f"系统集成文件与 DS5Bridge 收据不匹配：{path}")
+        if current not in {item.encode("utf-8") for item in previous}:
+            raise PluginError("integration_conflict", f"系统集成文件与 DS5Bridge 收据不匹配：{path}")
     path.parent.mkdir(parents=True, exist_ok=True)
     parent = path.parent.lstat()
     if not stat.S_ISDIR(parent.st_mode) or stat.S_ISLNK(parent.st_mode):
@@ -144,7 +290,7 @@ def _write_exact(path: Path, value: str, mode: int = 0o644) -> bool:
     return True
 
 
-def _remove_exact(path: Path, expected: str) -> bool:
+def _remove_exact(path: Path, expected: str | tuple[str, ...]) -> bool:
     try:
         metadata = path.lstat()
     except FileNotFoundError:
@@ -155,7 +301,8 @@ def _remove_exact(path: Path, expected: str) -> bool:
         value = path.read_text(encoding="utf-8")
     except (OSError, UnicodeError) as error:
         raise PluginError("integration_conflict", f"无法核对系统集成文件：{path}", str(error)) from error
-    if value != expected:
+    accepted = (expected,) if isinstance(expected, str) else expected
+    if value not in accepted:
         raise PluginError("integration_conflict", f"拒绝删除不属于 DS5Bridge 的文件：{path}")
     path.unlink()
     return True
@@ -293,7 +440,7 @@ class BridgeIntegration:
         store: ModuleStore,
         lifecycle: ModuleLifecycle,
         runner: CommandRunner,
-        paths: IntegrationPaths = IntegrationPaths(),
+        paths: IntegrationPaths | None = None,
         on_change: Callable[[], None] | None = None,
     ) -> None:
         self.host = host
@@ -301,12 +448,12 @@ class BridgeIntegration:
         self.store = store
         self.lifecycle = lifecycle
         self.runner = runner
-        self.paths = paths
+        self.paths = paths or IntegrationPaths.for_user_home(host.build_home)
         self.on_change = on_change
         self.runtime = RuntimeProcess(
             payload,
-            paths.run_root,
-            paths.state_root / "runtime",
+            self.paths.run_root,
+            self.paths.state_root / "runtime",
             self._notify,
         )
         self.state = "disabled"
@@ -366,7 +513,7 @@ class BridgeIntegration:
         )
         return result.stdout.strip()
 
-    async def _restart_wireplumber(self) -> None:
+    async def _wireplumber_systemctl(self, *arguments: str) -> None:
         await self.runner.run(
             [
                 str(self.commands.setpriv),
@@ -378,8 +525,7 @@ class BridgeIntegration:
                 "--",
                 str(self.commands.systemctl),
                 "--user",
-                "try-restart",
-                "wireplumber.service",
+                *arguments,
             ],
             environment={
                 "HOME": self.host.build_home,
@@ -390,6 +536,15 @@ class BridgeIntegration:
                 "LC_ALL": "C.UTF-8",
             },
             timeout=30,
+        )
+
+    async def _restart_wireplumber(self) -> None:
+        await self._wireplumber_systemctl("restart", "wireplumber.service")
+        # A required Lua component can fail just after systemd reports the
+        # service as started. Give it one scheduler turn, then prove it stayed up.
+        await asyncio.sleep(0.25)
+        await self._wireplumber_systemctl(
+            "is-active", "--quiet", "wireplumber.service"
         )
 
     async def _reload_udev(self) -> None:
@@ -438,7 +593,7 @@ class BridgeIntegration:
         )
         return result.returncode == 0
 
-    def _install_hook_files(self) -> None:
+    def _install_hook_files(self) -> bool:
         self.payload.validate()
         hook_root = self.paths.run_root / "hook"
         _secure_directory(hook_root, 0o755)
@@ -453,8 +608,9 @@ class BridgeIntegration:
             if sha256_file(destination) == self.payload.descriptor(
                 "lib/libds5bridge_bluez_hook.so"
             )["sha256"]:
-                _write_exact(self.paths.systemd_dropin, self._hook_dropin())
-                return
+                return _write_exact(
+                    self.paths.systemd_dropin, self._hook_dropin()
+                )
         descriptor, temporary_name = tempfile.mkstemp(
             prefix=".libds5bridge_bluez_hook.so.",
             dir=hook_root,
@@ -473,6 +629,7 @@ class BridgeIntegration:
             temporary.unlink(missing_ok=True)
             raise
         _write_exact(self.paths.systemd_dropin, self._hook_dropin())
+        return True
 
     def _validate_managed_hook(self, path: Path) -> None:
         _validate_managed_hook(self.paths, path)
@@ -482,11 +639,53 @@ class BridgeIntegration:
 
     async def _install_policies(self) -> None:
         udev_changed = _write_exact(self.paths.udev_rule, UDEV_RULE)
-        wireplumber_changed = _write_exact(self.paths.wireplumber_rule, WIREPLUMBER_RULE)
+        # Lua components are data files, not configuration fragments. WirePlumber
+        # searches XDG_DATA_HOME/scripts for them.
+        wireplumber_changed = _write_exact(
+            self.paths.wireplumber_script,
+            WIREPLUMBER_PROFILE_SCRIPT,
+            previous=(WIREPLUMBER_PROFILE_SCRIPT_V1,),
+        )
+        wireplumber_changed |= _write_exact(
+            self.paths.wireplumber_rule,
+            WIREPLUMBER_RULE,
+            previous=(WIREPLUMBER_RULE_V1,),
+        )
+        if self.paths.legacy_wireplumber_script.exists():
+            wireplumber_changed |= _remove_exact(
+                self.paths.legacy_wireplumber_script,
+                (WIREPLUMBER_PROFILE_SCRIPT, WIREPLUMBER_PROFILE_SCRIPT_V1),
+            )
         if udev_changed:
             await self._reload_udev()
         if wireplumber_changed or self.legacy_detected:
             await self._restart_wireplumber()
+
+    async def _bluez_has_current_hook(self) -> bool:
+        value = await self._systemctl(
+            "show", "--property=MainPID", "--value", "bluetooth.service"
+        )
+        try:
+            pid = int(value)
+        except ValueError:
+            return False
+        hook = self.paths.run_root / "hook/libds5bridge_bluez_hook.so"
+        try:
+            expected_inode = hook.stat().st_ino
+            maps = (self.paths.proc_root / str(pid) / "maps").read_text(
+                encoding="utf-8"
+            )
+        except (OSError, UnicodeError):
+            return False
+        for line in maps.splitlines():
+            fields = line.split(maxsplit=5)
+            if len(fields) != 6 or fields[5] != str(hook):
+                continue
+            try:
+                return int(fields[4]) == expected_inode
+            except ValueError:
+                return False
+        return False
 
     async def _restart_bluetooth(self, *, verify_hook: bool) -> None:
         await self._systemctl("daemon-reload")
@@ -494,18 +693,10 @@ class BridgeIntegration:
         await self._systemctl("is-active", "--quiet", "bluetooth.service")
         if not verify_hook:
             return
-        value = await self._systemctl("show", "--property=MainPID", "--value", "bluetooth.service")
-        try:
-            pid = int(value)
-        except ValueError as error:
-            raise PluginError("bluez_hook_failed", "无法读取 BlueZ 进程身份", value) from error
-        try:
-            maps = (self.paths.proc_root / str(pid) / "maps").read_text(encoding="utf-8")
-        except (OSError, UnicodeError) as error:
-            raise PluginError("bluez_hook_failed", "无法验证 BlueZ hook 是否已加载", str(error)) from error
-        hook = str(self.paths.run_root / "hook/libds5bridge_bluez_hook.so")
-        if hook not in maps:
-            raise PluginError("bluez_hook_failed", "BlueZ 已重启但没有加载 DS5Bridge hook")
+        if not await self._bluez_has_current_hook():
+            raise PluginError(
+                "bluez_hook_failed", "BlueZ 已重启但没有加载当前版本的 DS5Bridge hook"
+            )
 
     async def enable(
         self,
@@ -528,9 +719,15 @@ class BridgeIntegration:
             self._stage(stage, "install_policies", "准备音频与麦克风系统策略")
             await self._install_policies()
             self._stage(stage, "enable_hook", "准备 BlueZ hook")
-            self._install_hook_files()
-            self._stage(stage, "restart_bluetooth", "重启蓝牙以加载 hook")
-            await self._restart_bluetooth(verify_hook=True)
+            hook_changed = self._install_hook_files()
+            hook_current = False
+            if not hook_changed:
+                hook_current = await self._bluez_has_current_hook()
+            if hook_changed or not hook_current or self.legacy_detected:
+                self._stage(stage, "restart_bluetooth", "重启蓝牙以加载 hook")
+                await self._restart_bluetooth(verify_hook=True)
+            else:
+                self._stage(stage, "restart_bluetooth", "复用已加载的 BlueZ hook")
             self._stage(stage, "start_runtime", "启动 DS5Bridge runtime")
             await self.runtime.start()
             self._stage(stage, "verify_runtime", "核对 runtime 控制接口")
@@ -630,8 +827,23 @@ class BridgeIntegration:
         return result
 
     async def remove_persistent_integration(self) -> None:
+        wireplumber_changed = False
         if self.paths.wireplumber_rule.exists():
-            _remove_exact(self.paths.wireplumber_rule, WIREPLUMBER_RULE)
+            wireplumber_changed |= _remove_exact(
+                self.paths.wireplumber_rule,
+                (WIREPLUMBER_RULE, WIREPLUMBER_RULE_V1),
+            )
+        if self.paths.wireplumber_script.exists():
+            wireplumber_changed |= _remove_exact(
+                self.paths.wireplumber_script,
+                (WIREPLUMBER_PROFILE_SCRIPT, WIREPLUMBER_PROFILE_SCRIPT_V1),
+            )
+        if self.paths.legacy_wireplumber_script.exists():
+            wireplumber_changed |= _remove_exact(
+                self.paths.legacy_wireplumber_script,
+                (WIREPLUMBER_PROFILE_SCRIPT, WIREPLUMBER_PROFILE_SCRIPT_V1),
+            )
+        if wireplumber_changed:
             await self._restart_wireplumber()
         for root in (self.paths.run_root, self.paths.state_root):
             if not root.exists():

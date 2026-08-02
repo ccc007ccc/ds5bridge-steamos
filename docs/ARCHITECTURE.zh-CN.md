@@ -56,6 +56,21 @@ Quick Access / 全屏 UI
 原始行为，再卸载两个内核模块。任何一步失败都会保留错误和任务日志，不会把部分
 完成伪装成关闭成功。
 
+WirePlumber profile 策略不依赖易变的 ALSA `Controller`/`Controller_1` 编号，
+只匹配虚拟总线标识 `usb-ds5bridge-v`。它在持久 profile 恢复之后重新选择当前
+可用路由：耳机 profile 可用时使用立体声 `Headphones`，否则使用内置单声道
+`Speaker`；检测到耳麦麦克风时优先使用包含 `Headset` 的组合，否则保留内置
+`Mic`。该钩子只在插孔/profile 事件发生时运行，不进入音频热路径，也不会影响
+同时连接的原生 USB 手柄；Decky 卸载会删除规则和钩子。
+
+原生 DualSense UCM 的内置麦克风读取 raw capture channel 0，耳麦麦克风暴露两个
+capture channel。Runtime 把解码后的单声道样本等值写入两个 raw channel，因此
+两种 UCM 路由都不会丢失麦克风信号，且默认 0 dB 不做额外缩放。
+
+插件更新会核对 BlueZ 当前映射的 hook inode 与 payload 哈希。两者一致时只重启
+runtime，不重启 Bluetooth；hook 二进制或 drop-in 变化、映射缺失时才重启
+Bluetooth，使真正的 hook 更新生效。
+
 ## Runtime 控制面
 
 Python 后端保持一个 2 Hz 的有界状态订阅，只缓存 runtime 的真实 `status` 与

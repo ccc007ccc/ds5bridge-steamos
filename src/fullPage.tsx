@@ -23,7 +23,7 @@ export const FULL_PAGE_AUDIO_ROUTE = `${FULL_PAGE_ROUTE}/audio`;
 export const FULL_PAGE_MODULE_ROUTE = `${FULL_PAGE_ROUTE}/modules`;
 const FULL_PAGE_TASK_ROUTE = `${FULL_PAGE_ROUTE}/tasks`;
 const FULL_PAGE_ABOUT_ROUTE = `${FULL_PAGE_ROUTE}/about`;
-const PLUGIN_VERSION = "0.2.10";
+const PLUGIN_VERSION = "0.2.13";
 const SOURCE_REPOSITORIES = [
   ["SteamOS 插件", "https://github.com/ccc007ccc/ds5bridge-steamos"],
   ["Runtime", "https://github.com/ccc007ccc/ds5bridge-runtime"],
