@@ -161,6 +161,130 @@ def _remove_exact(path: Path, expected: str) -> bool:
     return True
 
 
+def _hook_dropin(paths: IntegrationPaths) -> str:
+    hook = paths.run_root / "hook/libds5bridge_bluez_hook.so"
+    runtime_dir = paths.run_root / "runtime"
+    return (
+        HOOK_MARKER
+        + "[Service]\n"
+        + f'Environment="LD_PRELOAD={hook}"\n'
+        + f'Environment="DS5BRIDGE_RUNTIME_DIR={runtime_dir}"\n'
+    )
+
+
+def _validate_managed_hook(paths: IntegrationPaths, path: Path) -> None:
+    if read_json(paths.run_root / "owner.json", default=None) != OWNER:
+        raise PluginError("integration_conflict", "DS5Bridge 临时目录归属标记无效")
+    try:
+        metadata = path.lstat()
+    except OSError as error:
+        raise PluginError("integration_conflict", "无法核对临时 BlueZ hook", str(error)) from error
+    if (
+        not stat.S_ISREG(metadata.st_mode)
+        or stat.S_ISLNK(metadata.st_mode)
+        or metadata.st_uid != os.geteuid()
+        or metadata.st_nlink != 1
+        or metadata.st_mode & 0o022
+    ):
+        raise PluginError("integration_conflict", "临时 BlueZ hook 归属或权限无效")
+
+
+def _remove_managed_hook(paths: IntegrationPaths) -> bool:
+    hook = paths.run_root / "hook/libds5bridge_bluez_hook.so"
+    try:
+        hook.lstat()
+    except FileNotFoundError:
+        return False
+    _validate_managed_hook(paths, hook)
+    hook.unlink()
+    hook.parent.rmdir()
+    return True
+
+
+async def restore_native_bluetooth(
+    runner: CommandRunner,
+    commands: CommandPaths,
+    paths: IntegrationPaths = IntegrationPaths(),
+) -> None:
+    """Remove only owned interception state and prove BlueZ is native again."""
+
+    environment_before = await runner.run(
+        [
+            str(commands.systemctl),
+            "show",
+            "--property=Environment",
+            "--value",
+            "bluetooth.service",
+        ],
+        timeout=30,
+        check=False,
+    )
+    hook_loaded = (
+        str(paths.run_root) in environment_before.stdout
+        or "DS5BRIDGE_RUNTIME_DIR=" in environment_before.stdout
+    )
+    dropin_removed = _remove_exact(paths.systemd_dropin, _hook_dropin(paths))
+    udev_removed = _remove_exact(paths.udev_rule, UDEV_RULE)
+
+    if udev_removed:
+        await runner.run(
+            [str(commands.udevadm), "control", "--reload"],
+            timeout=30,
+        )
+
+    if dropin_removed or hook_loaded:
+        await runner.run([str(commands.systemctl), "daemon-reload"], timeout=30)
+        await runner.run(
+            [str(commands.systemctl), "restart", "bluetooth.service"],
+            timeout=30,
+        )
+        await runner.run(
+            [str(commands.systemctl), "is-active", "--quiet", "bluetooth.service"],
+            timeout=30,
+        )
+        environment = await runner.run(
+            [
+                str(commands.systemctl),
+                "show",
+                "--property=Environment",
+                "--value",
+                "bluetooth.service",
+            ],
+            timeout=30,
+        )
+        if (
+            str(paths.run_root) in environment.stdout
+            or "DS5BRIDGE_RUNTIME_DIR=" in environment.stdout
+        ):
+            raise PluginError("bluez_restore_failed", "BlueZ 重启后仍保留 DS5Bridge hook 环境")
+        pid_result = await runner.run(
+            [
+                str(commands.systemctl),
+                "show",
+                "--property=MainPID",
+                "--value",
+                "bluetooth.service",
+            ],
+            timeout=30,
+        )
+        try:
+            pid = int(pid_result.stdout.strip())
+        except ValueError as error:
+            raise PluginError(
+                "bluez_restore_failed",
+                "无法核对恢复后的 BlueZ 进程",
+                pid_result.stdout.strip(),
+            ) from error
+        try:
+            maps = (paths.proc_root / str(pid) / "maps").read_text(encoding="utf-8")
+        except (OSError, UnicodeError) as error:
+            raise PluginError("bluez_restore_failed", "无法核对恢复后的 BlueZ 映射", str(error)) from error
+        if str(paths.run_root / "hook/libds5bridge_bluez_hook.so") in maps:
+            raise PluginError("bluez_restore_failed", "恢复后的 BlueZ 仍加载 DS5Bridge hook")
+
+    _remove_managed_hook(paths)
+
+
 class BridgeIntegration:
     def __init__(
         self,
@@ -222,14 +346,7 @@ class BridgeIntegration:
             callback(name, message)
 
     def _hook_dropin(self) -> str:
-        hook = self.paths.run_root / "hook/libds5bridge_bluez_hook.so"
-        runtime_dir = self.paths.run_root / "runtime"
-        return (
-            HOOK_MARKER
-            + "[Service]\n"
-            + f'Environment="LD_PRELOAD={hook}"\n'
-            + f'Environment="DS5BRIDGE_RUNTIME_DIR={runtime_dir}"\n'
-        )
+        return _hook_dropin(self.paths)
 
     def _ensure_owned_roots(self) -> None:
         for root in (self.paths.run_root, self.paths.state_root):
@@ -358,31 +475,10 @@ class BridgeIntegration:
         _write_exact(self.paths.systemd_dropin, self._hook_dropin())
 
     def _validate_managed_hook(self, path: Path) -> None:
-        if read_json(self.paths.run_root / "owner.json", default=None) != OWNER:
-            raise PluginError("integration_conflict", "DS5Bridge 临时目录归属标记无效")
-        try:
-            metadata = path.lstat()
-        except OSError as error:
-            raise PluginError("integration_conflict", "无法核对临时 BlueZ hook", str(error)) from error
-        if (
-            not stat.S_ISREG(metadata.st_mode)
-            or stat.S_ISLNK(metadata.st_mode)
-            or metadata.st_uid != os.geteuid()
-            or metadata.st_nlink != 1
-            or metadata.st_mode & 0o022
-        ):
-            raise PluginError("integration_conflict", "临时 BlueZ hook 归属或权限无效")
+        _validate_managed_hook(self.paths, path)
 
     def _remove_managed_hook(self) -> bool:
-        hook = self.paths.run_root / "hook/libds5bridge_bluez_hook.so"
-        try:
-            hook.lstat()
-        except FileNotFoundError:
-            return False
-        self._validate_managed_hook(hook)
-        hook.unlink()
-        hook.parent.rmdir()
-        return True
+        return _remove_managed_hook(self.paths)
 
     async def _install_policies(self) -> None:
         udev_changed = _write_exact(self.paths.udev_rule, UDEV_RULE)
@@ -490,40 +586,43 @@ class BridgeIntegration:
         self.state = "stopping"
         self.error = None
         self._notify()
+        failures: list[str] = []
         try:
             self._stage(stage, "stop_runtime", "停止桥接与 runtime")
             await self.runtime.stop()
+        except Exception as error:
+            failures.append(f"停止 runtime：{error}")
+        try:
             self._stage(stage, "disable_hook", "关闭 BlueZ hook")
-            hook_was_configured = self.paths.systemd_dropin.exists()
-            _remove_exact(self.paths.systemd_dropin, self._hook_dropin())
-            if self.paths.udev_rule.exists():
-                _remove_exact(self.paths.udev_rule, UDEV_RULE)
-                await self._reload_udev()
-            self._remove_managed_hook()
-            if hook_was_configured:
-                self._stage(stage, "restart_bluetooth", "重启蓝牙并恢复原始行为")
-                await self._restart_bluetooth(verify_hook=False)
-            if unload_modules:
+            self._stage(stage, "restart_bluetooth", "重启蓝牙并恢复原始行为")
+            await restore_native_bluetooth(self.runner, self.commands, self.paths)
+        except Exception as error:
+            failures.append(f"恢复 BlueZ：{error}")
+        if unload_modules:
+            try:
                 self._stage(stage, "unload_modules", "卸载 DS5Bridge 内核模块")
                 await self.lifecycle.unload_managed()
-            self.state = "disabled"
-            self.error = None
-            self._notify()
-        except Exception as error:
-            if isinstance(error, PluginError):
-                self.error = error.as_dict()
-            else:
-                self.error = {
-                    "code": "integration_internal_error",
-                    "message": "DS5Bridge 停止遇到内部错误",
-                    "detail": str(error),
-                }
+            except Exception as error:
+                failures.append(f"卸载模块：{error}")
+        if failures:
+            error = PluginError(
+                "integration_disable_incomplete",
+                "DS5Bridge 停止未完全完成",
+                " | ".join(failures),
+            )
+            self.error = error.as_dict()
             self.state = "error"
             self._notify()
-            raise
+            raise error
+        self.state = "disabled"
+        self.error = None
+        self._notify()
 
     async def prepare_reload(self) -> None:
-        await self.runtime.stop_for_reload()
+        self.prepare_reload_now()
+
+    def prepare_reload_now(self) -> None:
+        self.runtime.stop_for_reload_now()
 
     async def control(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         result = await self.runtime.control(method, params)

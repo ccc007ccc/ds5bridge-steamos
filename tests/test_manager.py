@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 from ds5bridge_steamos.errors import PluginError
 from ds5bridge_steamos.manager import ModuleManager
@@ -19,9 +20,20 @@ def fake_host() -> SimpleNamespace:
 
 
 class FakeLifecycle:
-    def __init__(self, events: list[str], fail_delete: bool = False) -> None:
+    def __init__(
+        self,
+        events: list[str],
+        fail_delete: bool = False,
+        module_snapshot: dict[str, object] | None = None,
+    ) -> None:
         self.events = events
         self.fail_delete = fail_delete
+        self.module_snapshot = module_snapshot or {
+            "state": "missing",
+            "installed": False,
+            "loaded": False,
+            "source_revision": None,
+        }
 
     async def unload_managed(self) -> None:
         self.events.append("unload")
@@ -35,12 +47,7 @@ class FakeLifecycle:
             raise PluginError("module_conflict", "module ownership conflict")
 
     def snapshot(self, _: object) -> dict[str, object]:
-        return {
-            "state": "missing",
-            "installed": False,
-            "loaded": False,
-            "source_revision": None,
-        }
+        return dict(self.module_snapshot)
 
 
 class FakeBuilder:
@@ -49,6 +56,10 @@ class FakeBuilder:
 
     async def remove_builder(self, _: object) -> None:
         self.events.append("delete_builder")
+
+    async def build_and_activate(self, _: object, __: str) -> dict[str, object]:
+        self.events.append("build")
+        return {"kernel_release": "test-kernel"}
 
 
 class FakeIntegration:
@@ -73,6 +84,9 @@ class FakeIntegration:
     async def prepare_reload(self) -> None:
         self.events.append("prepare_reload")
 
+    def prepare_reload_now(self) -> None:
+        self.events.append("prepare_reload_now")
+
     def snapshot(self, desired_enabled: bool) -> dict[str, object]:
         return {
             "desired_enabled": desired_enabled,
@@ -94,6 +108,59 @@ class FakeIntegration:
 
 
 class ManagerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_snapshot_only_requests_rebuild_for_a_new_source_revision(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            manager = ModuleManager(root / "plugin", root / "runtime", "deck", "/home/deck")
+            events: list[str] = []
+            installed_revision = "a" * 40
+            manager.host = fake_host()
+            manager.payload = SimpleNamespace(
+                pin={"source": {"revision": installed_revision}}
+            )
+            manager.lifecycle = FakeLifecycle(
+                events,
+                module_snapshot={
+                    "state": "loaded",
+                    "installed": True,
+                    "loaded": True,
+                    "source_revision": installed_revision,
+                },
+            )  # type: ignore[assignment]
+            manager.integration = FakeIntegration(events)  # type: ignore[assignment]
+
+            self.assertFalse(manager.snapshot()["module"]["update_available"])
+
+            manager.payload.pin["source"]["revision"] = "b" * 40
+            self.assertTrue(manager.snapshot()["module"]["update_available"])
+
+    async def test_rebuild_while_disabled_unloads_after_health_check(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            manager = ModuleManager(root / "plugin", root / "runtime", "deck", "/home/deck")
+            events: list[str] = []
+            manager.host = fake_host()
+            manager.builder = FakeBuilder(events)  # type: ignore[assignment]
+            manager.lifecycle = FakeLifecycle(
+                events,
+                module_snapshot={
+                    "state": "ready",
+                    "installed": True,
+                    "loaded": False,
+                    "source_revision": "a" * 40,
+                },
+            )  # type: ignore[assignment]
+            manager.integration = FakeIntegration(events)  # type: ignore[assignment]
+
+            manager.start_build()
+            background = manager.background
+            self.assertIsNotNone(background)
+            await background
+
+            self.assertEqual(events, ["build", "unload"])
+            self.assertFalse(manager.desired_enabled)
+            self.assertEqual(manager.task.snapshot["status"], "succeeded")
+
     async def test_enable_task_result_does_not_claim_a_live_controller_state(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -142,7 +209,7 @@ class ManagerTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse((runtime / "work").exists())
             self.assertEqual(manager.task.snapshot["status"], "succeeded")
 
-    async def test_decky_uninstall_removes_modules_builder_and_plugin_data(self) -> None:
+    async def test_decky_uninstall_clears_plugin_data_but_preserves_decky_roots(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             runtime = root / "runtime"
@@ -163,6 +230,8 @@ class ManagerTests(unittest.IsolatedAsyncioTestCase):
             manager.builder = FakeBuilder(events)  # type: ignore[assignment]
             manager.lifecycle = FakeLifecycle(events)  # type: ignore[assignment]
             manager.integration = FakeIntegration(events)  # type: ignore[assignment]
+            runtime_identity = runtime.stat()
+            settings_identity = settings.stat()
 
             await manager.uninstall()
 
@@ -170,8 +239,14 @@ class ManagerTests(unittest.IsolatedAsyncioTestCase):
                 events,
                 ["disable", "delete_modules", "delete_builder", "delete_integration"],
             )
-            self.assertFalse(runtime.exists())
-            self.assertFalse(settings.exists())
+            self.assertTrue(runtime.is_dir())
+            self.assertEqual(list(runtime.iterdir()), [])
+            self.assertEqual(runtime.stat().st_ino, runtime_identity.st_ino)
+            self.assertEqual(runtime.stat().st_uid, runtime_identity.st_uid)
+            self.assertTrue(settings.is_dir())
+            self.assertEqual(list(settings.iterdir()), [])
+            self.assertEqual(settings.stat().st_ino, settings_identity.st_ino)
+            self.assertEqual(settings.stat().st_uid, settings_identity.st_uid)
 
     async def test_failed_module_cleanup_keeps_receipts_for_recovery(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -212,10 +287,26 @@ class ManagerTests(unittest.IsolatedAsyncioTestCase):
             manager = ModuleManager(root / "plugin", root / "runtime", "deck", "/home/deck")
             events: list[str] = []
             manager.integration = FakeIntegration(events)  # type: ignore[assignment]
+            manager.runner = SimpleNamespace(cancel_all=AsyncMock())  # type: ignore[assignment]
 
             await manager.prepare_reload()
 
             self.assertEqual(events, ["prepare_reload"])
+            manager.runner.cancel_all.assert_not_awaited()
+
+    async def test_loader_unload_only_signals_owned_work(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            manager = ModuleManager(root / "plugin", root / "runtime", "deck", "/home/deck")
+            events: list[str] = []
+            manager.integration = FakeIntegration(events)  # type: ignore[assignment]
+            manager.runner = SimpleNamespace(  # type: ignore[assignment]
+                terminate_all_now=lambda: events.append("terminate_commands")
+            )
+
+            manager.prepare_reload_now()
+
+            self.assertEqual(events, ["terminate_commands", "prepare_reload_now"])
 
 
 if __name__ == "__main__":

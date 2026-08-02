@@ -129,3 +129,9 @@ class CommandRunner:
                 *(self._stop_process(process, grace_seconds=grace_seconds) for process in processes),
                 return_exceptions=True,
             )
+
+    def terminate_all_now(self) -> None:
+        """Signal owned commands without delaying Decky's unload callback."""
+
+        for process in list(self._processes):
+            self._terminate(process)

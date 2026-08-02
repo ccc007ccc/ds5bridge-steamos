@@ -19,8 +19,18 @@ from ds5bridge_steamos.runtime import sha256_file
 
 
 class FakeRunner:
-    def __init__(self, bluetooth_pid: int = 4242) -> None:
+    def __init__(
+        self,
+        bluetooth_pid: int = 4242,
+        *,
+        maps_path: Path | None = None,
+        hook_path: Path | None = None,
+        dropin_path: Path | None = None,
+    ) -> None:
         self.bluetooth_pid = bluetooth_pid
+        self.maps_path = maps_path
+        self.hook_path = hook_path
+        self.dropin_path = dropin_path
         self.calls: list[list[str]] = []
 
     async def run(
@@ -31,6 +41,19 @@ class FakeRunner:
         self.calls.append(arguments)
         if "show" in arguments and "MainPID" in " ".join(arguments):
             return CommandResult(f"{self.bluetooth_pid}\n", "")
+        if "show" in arguments and "Environment" in " ".join(arguments):
+            if self.dropin_path is not None and self.dropin_path.exists():
+                return CommandResult("DS5BRIDGE_RUNTIME_DIR=/test/runtime\n", "")
+            return CommandResult("", "")
+        if "restart" in arguments and self.maps_path is not None:
+            value = ""
+            if (
+                self.dropin_path is not None
+                and self.dropin_path.exists()
+                and self.hook_path is not None
+            ):
+                value = f"7f000000-7f001000 r--p 0 00:00 0 {self.hook_path}\n"
+            self.maps_path.write_text(value, encoding="utf-8")
         return CommandResult("", "", 0)
 
 
@@ -54,9 +77,10 @@ class FakeStore:
 
 
 class FakeRuntime:
-    def __init__(self, fail_start: bool = False) -> None:
+    def __init__(self, fail_start: bool = False, fail_stop: bool = False) -> None:
         self.running = False
         self.fail_start = fail_start
+        self.fail_stop = fail_stop
         self.events: list[str] = []
 
     async def start(self) -> dict[str, object]:
@@ -68,9 +92,14 @@ class FakeRuntime:
 
     async def stop(self) -> None:
         self.events.append("stop")
+        if self.fail_stop:
+            raise PluginError("runtime_stop_failed", "runtime stop failed")
         self.running = False
 
     async def stop_for_reload(self) -> None:
+        self.stop_for_reload_now()
+
+    def stop_for_reload_now(self) -> None:
         self.events.append("reload_stop")
         self.running = False
 
@@ -111,7 +140,12 @@ class FakePayload:
         return {"sha256": self._digest}
 
 
-def fixture(root: Path, *, fail_start: bool = False) -> tuple[BridgeIntegration, FakeRunner, FakeLifecycle, FakeRuntime]:
+def fixture(
+    root: Path,
+    *,
+    fail_start: bool = False,
+    fail_stop: bool = False,
+) -> tuple[BridgeIntegration, FakeRunner, FakeLifecycle, FakeRuntime]:
     paths = IntegrationPaths(
         run_root=root / "run/ds5bridge-steamos",
         state_root=root / "var/lib/ds5bridge-steamos",
@@ -138,7 +172,11 @@ def fixture(root: Path, *, fail_start: bool = False) -> tuple[BridgeIntegration,
         build_home="/home/deck",
         runtime_dir="/run/user/1000",
     )
-    runner = FakeRunner()
+    runner = FakeRunner(
+        maps_path=maps,
+        hook_path=hook_path,
+        dropin_path=paths.systemd_dropin,
+    )
     lifecycle = FakeLifecycle()
     bundle = root / "bundle"
     bundle.mkdir()
@@ -150,7 +188,7 @@ def fixture(root: Path, *, fail_start: bool = False) -> tuple[BridgeIntegration,
         runner,  # type: ignore[arg-type]
         paths,
     )
-    runtime = FakeRuntime(fail_start)
+    runtime = FakeRuntime(fail_start, fail_stop)
     integration.runtime = runtime  # type: ignore[assignment]
     return integration, runner, lifecycle, runtime
 
@@ -189,6 +227,21 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(lifecycle.events, ["load", "unload"])
             self.assertFalse(integration.paths.systemd_dropin.exists())
             self.assertFalse((integration.paths.run_root / "hook").exists())
+
+    async def test_runtime_stop_failure_still_restores_bluez_and_unloads_modules(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            integration, _, lifecycle, runtime = fixture(Path(temporary), fail_stop=True)
+
+            await integration.enable()
+            with self.assertRaises(PluginError) as raised:
+                await integration.disable()
+
+            self.assertIn("runtime stop failed", raised.exception.detail or "")
+            self.assertEqual(runtime.events, ["start", "status", "stop"])
+            self.assertEqual(lifecycle.events, ["load", "unload"])
+            self.assertFalse(integration.paths.systemd_dropin.exists())
+            self.assertFalse((integration.paths.run_root / "hook").exists())
+            self.assertEqual(integration.state, "error")
 
     async def test_known_legacy_service_and_hook_are_migrated(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

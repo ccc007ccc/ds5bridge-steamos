@@ -614,13 +614,13 @@ class RuntimeProcess:
         self.stopping = False
         self._notify()
 
-    async def stop_for_reload(self) -> None:
-        """Signal the owned runtime without delaying Decky's process shutdown.
+    def stop_for_reload_now(self) -> None:
+        """Signal the owned runtime without awaiting process or socket cleanup.
 
         Hook, Bluetooth and module teardown belongs to an explicit user stop or
-        deferred uninstall.  The receipt is deliberately retained after a
-        signal so the next plugin instance can safely finish the cross-version
-        handover instead of losing ownership of an orphan.
+        the independent uninstall worker.  The receipt is deliberately retained
+        after a signal so the next plugin instance can safely finish the
+        cross-version handover instead of losing ownership of an orphan.
         """
 
         self.stopping = True
@@ -634,7 +634,9 @@ class RuntimeProcess:
             except ProcessLookupError:
                 self.receipt_path.unlink(missing_ok=True)
             else:
-                self._log("runtime 已收到退出信号；保留进程收据供新版插件接管")
+                value = "runtime 已收到退出信号；保留进程收据供新版插件接管"
+                self.logs.append(value)
+                self.logs = self.logs[-MAX_RUNTIME_LOG_LINES:]
         else:
             self.receipt_path.unlink(missing_ok=True)
         self.running = False
@@ -644,4 +646,6 @@ class RuntimeProcess:
         self.telemetry = None
         self.error = None
         self.stopping = False
-        self._notify()
+
+    async def stop_for_reload(self) -> None:
+        self.stop_for_reload_now()

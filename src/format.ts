@@ -17,6 +17,7 @@ const STAGES: Record<string, string> = {
   unload_previous: "卸载上一版本模块",
   load_new_modules: "加载新模块",
   commit_state: "提交活动模块状态",
+  unload_after_build: "保持模块关闭",
   unload_modules: "卸载受管模块",
   delete_bundles: "删除模块文件",
   cleanup: "清理临时工作区",
@@ -68,15 +69,16 @@ export function taskElapsedEnd(task: TaskSnapshot, now = Date.now()): number {
 }
 
 export function moduleStateLabel(module: ModuleSnapshot): string {
+  const update = module.update_available ? "；有新版源码" : "";
   switch (module.state) {
     case "missing":
       return "尚未构建";
     case "kernel_mismatch":
       return "需要为当前内核重新构建";
     case "ready":
-      return "已构建，尚未加载";
+      return `已构建，尚未加载${update}`;
     case "loaded":
-      return "已加载";
+      return `已加载${update}`;
     case "error":
       return "状态异常";
     default:

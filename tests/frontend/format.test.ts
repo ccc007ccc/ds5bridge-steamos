@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { formatElapsed, stageLabel, taskElapsedEnd, taskPercent } from "../../src/format";
-import type { TaskSnapshot } from "../../src/types";
+import { formatElapsed, moduleStateLabel, stageLabel, taskElapsedEnd, taskPercent } from "../../src/format";
+import type { ModuleSnapshot, TaskSnapshot } from "../../src/types";
 
 function task(overrides: Partial<TaskSnapshot>): TaskSnapshot {
   return {
@@ -48,5 +48,20 @@ describe("task presentation", () => {
       .toBe(Date.parse("2026-08-01T00:01:05Z"));
     expect(taskElapsedEnd(task({}), Date.parse("2026-08-01T02:00:00Z")))
       .toBe(Date.parse("2026-08-01T02:00:00Z"));
+  });
+});
+
+describe("module presentation", () => {
+  const loaded: ModuleSnapshot = {
+    state: "loaded",
+    installed: true,
+    loaded: true,
+    source_revision: "a".repeat(40),
+  };
+
+  it("only adds an update notice when the backend reports new source", () => {
+    expect(moduleStateLabel(loaded)).toBe("已加载");
+    expect(moduleStateLabel({ ...loaded, update_available: true }))
+      .toBe("已加载；有新版源码");
   });
 });

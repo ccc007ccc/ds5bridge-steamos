@@ -13,12 +13,17 @@ from .payload import KernelPayload
 from .platform import CommandPaths, HostFacts, probe_host
 from .runner import CommandRunner
 from .runtime import RuntimePayload
-from .storage import atomic_write_json, read_json
+from .storage import atomic_write_json, clear_owned_directory, read_json
 from .storage import remove_owned_tree, thaw_tree
 from .task import TaskStore
 
 DELETE_STAGES = ("stop_bridge", "preflight", "unload_modules", "delete_bundles", "cleanup")
-BUILD_TASK_STAGES = ("pause_runtime", *BUILD_STAGES, "resume_runtime")
+BUILD_TASK_STAGES = (
+    "pause_runtime",
+    *BUILD_STAGES,
+    "unload_after_build",
+    "resume_runtime",
+)
 
 
 class ModuleManager:
@@ -210,7 +215,7 @@ class ModuleManager:
         }
 
     def start_build(self) -> dict[str, Any]:
-        host, builder, _, integration = self._require_ready()
+        host, builder, lifecycle, integration = self._require_ready()
         module_before = self.lifecycle.snapshot(host)
         enable_after = self.desired_enabled or not bool(module_before.get("installed"))
         if enable_after != self.desired_enabled:
@@ -218,7 +223,7 @@ class ModuleManager:
             self._save_preferences()
         task_id = self.task.begin("build_install", BUILD_TASK_STAGES, "开始本地构建")
         self.background = asyncio.create_task(
-            self._run_build(host, builder, integration, task_id, enable_after)
+            self._run_build(host, builder, lifecycle, integration, task_id, enable_after)
         )
         return self.snapshot()
 
@@ -226,6 +231,7 @@ class ModuleManager:
         self,
         host: HostFacts,
         builder: LocalBuilder,
+        lifecycle: ModuleLifecycle,
         integration: BridgeIntegration,
         task_id: str,
         enable_after: bool,
@@ -239,6 +245,9 @@ class ModuleManager:
             if enable_after:
                 self.task.stage("resume_runtime", "启动 hook、runtime 与自动桥接")
                 await integration.enable()
+            else:
+                self.task.stage("unload_after_build", "健康核对完成，保持 DS5Bridge 关闭")
+                await lifecycle.unload_managed()
             self.task.succeed(
                 f"模块已为 {module.get('kernel_release', host.kernel_release)} 构建"
                 + ("并启用" if enable_after else "并安装")
@@ -399,11 +408,19 @@ class ModuleManager:
         background = self.background
         if background is not None:
             background.cancel()
-        await self.runner.cancel_all(grace_seconds=0.5)
-        if background is not None:
+            await self.runner.cancel_all(grace_seconds=0.5)
             await asyncio.gather(background, return_exceptions=True)
         if self.integration is not None:
             await self.integration.prepare_reload()
+
+    def prepare_reload_now(self) -> None:
+        """Signal owned work and return within Decky's unload callback."""
+
+        if self.background is not None:
+            self.background.cancel()
+        self.runner.terminate_all_now()
+        if self.integration is not None:
+            self.integration.prepare_reload_now()
 
     async def uninstall(self) -> None:
         await self.shutdown()
@@ -422,7 +439,6 @@ class ModuleManager:
         if self.integration is not None:
             await self.integration.remove_persistent_integration()
         if self.runtime_dir.exists():
-            thaw_tree(self.runtime_dir)
-            remove_owned_tree(self.runtime_dir.parent, self.runtime_dir)
+            clear_owned_directory(self.runtime_dir)
         if self.settings_dir is not None and self.settings_dir.exists():
-            remove_owned_tree(self.settings_dir.parent, self.settings_dir)
+            clear_owned_directory(self.settings_dir)

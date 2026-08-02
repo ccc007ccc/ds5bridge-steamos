@@ -155,3 +155,16 @@ def thaw_tree(path: Path) -> None:
     if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
         raise PluginError("unsafe_path", f"目录树包含不安全文件：{path}")
     os.chmod(path, 0o600)
+
+
+def clear_owned_directory(path: Path) -> None:
+    """Remove plugin-owned contents while preserving Decky's directory."""
+
+    metadata = path.lstat()
+    if not stat.S_ISDIR(metadata.st_mode) or stat.S_ISLNK(metadata.st_mode):
+        raise PluginError("unsafe_path", f"不是安全目录：{path}")
+    thaw_tree(path)
+    with os.scandir(path) as entries:
+        children = [Path(entry.path) for entry in entries]
+    for child in children:
+        remove_owned_tree(path, child)

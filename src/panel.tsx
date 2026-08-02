@@ -182,6 +182,7 @@ export function Panel() {
     || snapshot.module.state === "kernel_mismatch"
     || snapshot.module.installed === false;
   const installAction = action?.route === "start_local_build" ? action : null;
+  const updateAction = snapshot.module.update_available ? installAction : null;
 
   return (
     <div style={{ minWidth: 0, paddingBottom: "16px", width: "100%" }}>
@@ -202,6 +203,20 @@ export function Panel() {
               />
             </PanelSectionRow>
           </PanelSection>
+          {updateAction ? (
+            <PanelSection title="模块更新">
+              <PanelSectionRow>
+                <ButtonItem
+                  bottomSeparator="none"
+                  disabled={busy || Boolean(snapshot.error)}
+                  layout="below"
+                  onClick={() => void invoke(updateAction.route)}
+                >
+                  <ActionContent icon={updateAction.icon} label={updateAction.label} />
+                </ButtonItem>
+              </PanelSectionRow>
+            </PanelSection>
+          ) : null}
           <StatusView snapshot={snapshot} />
           <InputControls busy={busy} control={control} snapshot={snapshot} />
           <PanelSection>
