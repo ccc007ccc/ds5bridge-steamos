@@ -32,6 +32,36 @@ class TaskStoreTests(unittest.TestCase):
                 store.log(f"line {index}")
             self.assertEqual(len(store.snapshot["log"]), MAX_LOG_LINES)
 
+    def test_success_always_finishes_the_declared_stage_sequence(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            store = TaskStore(Path(temporary) / "task.json")
+            store.begin("enable_bridge", ["prepare", "start", "verify"], "开始")
+
+            store.succeed("完成")
+
+            self.assertEqual(store.snapshot["status"], "succeeded")
+            self.assertEqual(store.snapshot["stage"], "verify")
+            self.assertEqual(store.snapshot["stage_index"], 3)
+            self.assertEqual(store.snapshot["stage_total"], 3)
+
+    def test_load_repairs_an_incomplete_success_snapshot(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "task.json"
+            snapshot = TaskStore.idle()
+            snapshot.update(
+                status="succeeded",
+                stage="prepare",
+                stage_index=1,
+                stage_total=3,
+                stages=["prepare", "start", "verify"],
+            )
+            atomic_write_json(path, snapshot)
+
+            store = TaskStore(path)
+
+            self.assertEqual(store.snapshot["stage"], "verify")
+            self.assertEqual(store.snapshot["stage_index"], 3)
+
     def test_log_sanitizer_removes_query_and_environment_values(self) -> None:
         value = sanitize_log("GET https://example.test/a?token=secret API_TOKEN=secret")
         self.assertNotIn("secret", value)

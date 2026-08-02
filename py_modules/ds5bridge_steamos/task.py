@@ -40,13 +40,27 @@ class TaskStore:
             return self.idle()
         if not isinstance(value, dict) or value.get("schema") != 1:
             raise PluginError("invalid_task", "任务状态格式无效")
+        value = dict(value)
+        changed = False
         if (
             value.get("kind") == "enable_bridge"
             and value.get("status") == "succeeded"
             and value.get("message") == "DS5Bridge 已启用，正在等待或桥接手柄"
         ):
-            value = dict(value)
             value["message"] = "DS5Bridge 已启用"
+            changed = True
+        stages = value.get("stages")
+        if (
+            value.get("status") == "succeeded"
+            and isinstance(stages, list)
+            and stages
+            and all(isinstance(stage, str) for stage in stages)
+            and (value.get("stage") != stages[-1] or value.get("stage_index") != len(stages))
+        ):
+            value["stage"] = stages[-1]
+            value["stage_index"] = len(stages)
+            changed = True
+        if changed:
             value["updated_at"] = _now()
             atomic_write_json(self.path, value)
         return value
@@ -144,8 +158,11 @@ class TaskStore:
         self._save()
 
     def succeed(self, message: str) -> None:
+        stages = self._snapshot.get("stages", [])
         self._snapshot.update(
             status="succeeded",
+            stage=stages[-1] if stages else None,
+            stage_index=len(stages),
             message=message,
             bytes_done=None,
             bytes_total=None,
