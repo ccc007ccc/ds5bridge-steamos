@@ -49,7 +49,7 @@ distrobox enter dev -- bash -lc '
 ```
 
 `pnpm package` verifies and stages the pinned kernel and runtime payloads, builds
-the Decky frontend, and writes `out/ds5bridge-steamos-0.2.5.zip`. Ordinary tests and
+the Decky frontend, and writes `out/ds5bridge-steamos-0.2.6.zip`. Ordinary tests and
 the manual local-build integration test never load or unload host modules.
 
 To exercise the real SteamOS builder without loading modules:
