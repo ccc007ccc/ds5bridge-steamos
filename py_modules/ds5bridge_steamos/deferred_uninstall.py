@@ -59,11 +59,7 @@ def _stage_runtime(plugin_dir: Path, runtime_dir: Path) -> Path:
         _copy_file(source, package_target / source.name)
     _copy_file(plugin_dir / "config/kernel-source.json", pending / "plugin/config/kernel-source.json")
     _copy_file(plugin_dir / "config/runtime.json", pending / "plugin/config/runtime.json")
-    for name in (
-        "ds5bridge-kernel-source.tar.zst",
-        "ds5bridge-local-build-plan.json",
-        "ds5bridge-steamos-builder.json",
-    ):
+    for name in ("ds5bridge-kernel-source.tar.zst",):
         _copy_file(plugin_dir / "payload/kernel" / name, pending / "plugin/payload/kernel" / name)
     for name, mode in (
         ("bin/ds5bridge-runtime", 0o500),

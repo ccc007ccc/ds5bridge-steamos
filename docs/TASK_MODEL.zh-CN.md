@@ -18,7 +18,7 @@ pause_runtime
   → preflight → verify_payload → download_builder → verify_builder
   → load_builder → download_headers → extract_source
   → compile_first → compile_second → compare_outputs → validate_bundle
-  → publish_bundle → unload_previous → load_candidate → commit_state → cleanup
+  → store_bundle → unload_previous → load_new_modules → commit_state → cleanup
   → resume_runtime
 ```
 

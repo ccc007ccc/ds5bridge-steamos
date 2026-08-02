@@ -16,6 +16,24 @@ jobs:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
+      - name: Read pinned kernel source revision
+        id: kernel-pin
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'repository=%s\n' "$(jq -er '.source.repository' config/kernel-source.json)" \
+            >> "$GITHUB_OUTPUT"
+          printf 'revision=%s\n' "$(jq -er '.source.revision' config/kernel-source.json)" \
+            >> "$GITHUB_OUTPUT"
+
+      - name: Check out pinned kernel source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ${{ steps.kernel-pin.outputs.repository }}
+          ref: ${{ steps.kernel-pin.outputs.revision }}
+          path: .kernel-source
+          persist-credentials: false
+
       - name: Set up Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
@@ -30,6 +48,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends zstd
           corepack enable
           corepack prepare pnpm@11.17.0 --activate
           pnpm install --frozen-lockfile
@@ -43,6 +63,8 @@ jobs:
       - name: Build Decky package
         id: package
         shell: bash
+        env:
+          DS5BRIDGE_KERNEL_CHECKOUT: ${{ github.workspace }}/.kernel-source
         run: |
           set -euo pipefail
           pnpm package

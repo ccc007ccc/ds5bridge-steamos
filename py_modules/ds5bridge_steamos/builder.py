@@ -29,9 +29,9 @@ BUILD_STAGES = (
     "compile_second",
     "compare_outputs",
     "validate_bundle",
-    "publish_bundle",
+    "store_bundle",
     "unload_previous",
-    "load_candidate",
+    "load_new_modules",
     "commit_state",
     "cleanup",
 )
@@ -117,8 +117,6 @@ class LocalBuilder:
             image_id is None
             or labels.get("org.ds5bridge.local-build-provider") != "steamos"
             or labels.get("org.ds5bridge.builder-context-sha256") != expected["context_sha256"]
-            or labels.get("org.ds5bridge.source-revision")
-            != self.payload.builder["source_revision"]
         ):
             raise PluginError("builder_image_conflict", "发现同名但不属于当前版本的 builder image")
         return image_id, labels
@@ -286,6 +284,8 @@ class LocalBuilder:
                     "--userns=keep-id",
                     "--user",
                     f"{host.build_uid}:{host.build_gid}",
+                    "--entrypoint",
+                    "/usr/bin/bash",
                     "--volume",
                     f"{source_root}:/src:ro",
                     "--volume",
@@ -327,6 +327,7 @@ class LocalBuilder:
                     "--env",
                     "HEADERS_ARCHIVE=/headers/ds5bridge-steamos-headers.pkg.tar.zst",
                     image_id,
+                    "/src/tools/kernel-builder/build-module.sh",
                 ),
                 environment=self._podman_environment(host),
                 stdout=output,
@@ -357,25 +358,27 @@ class LocalBuilder:
             if available < MINIMUM_FREE_BYTES:
                 raise PluginError("insufficient_space", "本地构建至少需要 4 GiB 可用空间")
 
-            self.task.stage("verify_payload", "校验固定内核源码与构建计划")
+            self.task.stage("verify_payload", "校验插件捆绑的固定内核源码")
             self.payload.validate()
-            if sha256_file(self.payload.source_archive) != self.payload.pin["source"]["archive_sha256"]:
+            source_archive = self.payload.pin["source"]["archive"]
+            if sha256_file(self.payload.source_archive) != source_archive["sha256"]:
                 raise PluginError("invalid_payload", "固定内核源码校验失败")
 
-            builder_size = self.payload.pin["builder"]["archive_size"]
+            builder_archive = self.payload.pin["builder"]["archive"]
+            builder_size = builder_archive["size"]
             builder_mib = (builder_size + 1024**2 - 1) // 1024**2
             self.task.stage("download_builder", f"准备 SteamOS 编译环境（首次约 {builder_mib} MiB）")
             downloaded = await ensure_download(
                 self.payload.builder_url,
                 self.payload.builder_archive,
-                self.payload.pin["builder"]["archive_size"],
-                self.payload.pin["builder"]["archive_sha256"],
+                builder_archive["size"],
+                builder_archive["sha256"],
                 lambda done, total: self.task.progress(done, total),
             )
             self.task.log("builder 下载并缓存完成" if downloaded else "复用已校验的 builder 下载缓存")
 
             self.task.stage("verify_builder", "校验编译环境")
-            if sha256_file(self.payload.builder_archive) != self.payload.pin["builder"]["archive_sha256"]:
+            if sha256_file(self.payload.builder_archive) != builder_archive["sha256"]:
                 raise PluginError("invalid_builder", "builder archive 校验失败")
 
             self.task.stage("load_builder", "载入 rootless Podman 编译环境")
@@ -409,7 +412,7 @@ class LocalBuilder:
             validator = BundleValidator(self.runner, host.commands.modinfo)
             receipt = await validator.validate(first, target, self.payload, headers_receipt, image_id)
 
-            self.task.stage("publish_bundle", "发布已验证模块 bundle")
+            self.task.stage("store_bundle", "保存已验证模块文件")
             published = self.store.publish(first, receipt, task_id)
 
             await self.lifecycle.activate(
@@ -417,7 +420,7 @@ class LocalBuilder:
                 receipt,
                 before_unload=lambda: self.task.stage("unload_previous", "卸载上一版本模块"),
                 before_load=lambda: self.task.stage(
-                    "load_candidate", "加载新模块并执行基础健康核对"
+                    "load_new_modules", "加载新模块并执行基础健康核对"
                 ),
                 before_commit=lambda: self.task.stage("commit_state", "提交活动模块状态"),
             )

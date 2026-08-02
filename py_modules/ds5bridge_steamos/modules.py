@@ -103,7 +103,7 @@ class BundleValidator:
         source = manifest.get("source", {})
         builder = manifest.get("builder", {})
         if (
-            manifest.get("schema") != 2
+            manifest.get("schema") != 3
             or target_manifest.get("id") != target.id
             or target_manifest.get("architecture") != target.architecture
             or target_manifest.get("kernel_release") != target.kernel_release
@@ -127,7 +127,6 @@ class BundleValidator:
         modules = bundle.get("modules")
         if (
             bundle.get("name") != "ds5bridge-native-usb"
-            or bundle.get("implementation_stage") != 7
             or bundle.get("load_order") != list(MODULE_NAMES)
             or not isinstance(modules, list)
             or [module.get("name") for module in modules] != list(MODULE_NAMES)
@@ -151,14 +150,12 @@ class BundleValidator:
                 "name": await self._modinfo("name", path),
                 "version": await self._modinfo("version", path),
                 "abi": await self._modinfo("ds5bridge_abi", path),
-                "stage": await self._modinfo("ds5bridge_stage", path),
                 "vermagic": await self._modinfo("vermagic", path),
             }
             expected = {
                 "name": name,
                 "version": str(module.get("version")),
                 "abi": str(module.get("abi")),
-                "stage": str(module.get("implementation_stage")),
                 "vermagic": str(module.get("vermagic")).strip(),
             }
             mismatches = [
@@ -184,13 +181,12 @@ class BundleValidator:
                     "size": module["uncompressed_size"],
                     "version": module["version"],
                     "abi": module["abi"],
-                    "implementation_stage": module["implementation_stage"],
                     "vermagic": actual["vermagic"],
                     "kernel_dependencies": list(module.get("kernel_dependencies", [])),
                 }
             )
         return {
-            "schema": 1,
+            "schema": 2,
             "kind": "ds5bridge_steamos_bundle",
             "created_at": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
             "target_id": target.id,
@@ -205,7 +201,6 @@ class BundleValidator:
             "builder_image": target.builder_image,
             "builder_image_id": builder_image_id,
             "builder_context_sha256": target.builder_context_sha256,
-            "implementation_stage": bundle["implementation_stage"],
             "load_order": list(MODULE_NAMES),
             "modules": checked_modules,
         }
@@ -522,6 +517,5 @@ class ModuleLifecycle:
             "loaded": loaded,
             "source_revision": receipt["source_revision"],
             "kernel_release": receipt["kernel_release"],
-            "implementation_stage": receipt["implementation_stage"],
             "path": self.store.relative(path),
         }

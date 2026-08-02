@@ -63,7 +63,6 @@ function ModulePage({
         <Field label="状态"><span style={valueStyle}>{moduleStateLabel(snapshot.module)}</span></Field>
         <Field label="SteamOS 内核"><span style={valueStyle}>{snapshot.platform?.kernel_release ?? "不可用"}</span></Field>
         <Field label="模块源码"><span style={valueStyle}>{shortRevision(snapshot.module.source_revision)}</span></Field>
-        <Field label="开发阶段"><span style={valueStyle}>Stage 7</span></Field>
       </DialogControlsSection>
       <DialogControlsSection>
         <DialogControlsSectionHeader>模块维护</DialogControlsSectionHeader>

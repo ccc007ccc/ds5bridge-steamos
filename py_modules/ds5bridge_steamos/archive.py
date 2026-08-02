@@ -85,7 +85,16 @@ def extract_zstd_source(archive_path: Path, output: Path, zstd: Path = Path("/us
                 output,
                 include=lambda name: len(name.parts) >= 2
                 and name.parts[0] == "ds5bridge-kernel"
-                and name.parts[1] == "kernel",
+                and (
+                    name.parts[1] == "kernel"
+                    or name.parts
+                    == (
+                        "ds5bridge-kernel",
+                        "tools",
+                        "kernel-builder",
+                        "build-module.sh",
+                    )
+                ),
                 maximum_entries=10_000,
                 maximum_bytes=64 * 1024 * 1024,
             )
@@ -106,6 +115,7 @@ def extract_zstd_source(archive_path: Path, output: Path, zstd: Path = Path("/us
         source_root / "kernel/Makefile",
         source_root / "kernel/bundle.json",
         source_root / "kernel/src/main.c",
+        source_root / "tools/kernel-builder/build-module.sh",
     ]
     if not all(path.is_file() and not path.is_symlink() for path in required):
         raise PluginError("source_extract_failed", "固定内核源码缺少必要文件")

@@ -20,11 +20,7 @@ from ds5bridge_steamos.platform import CommandPaths
 from ds5bridge_steamos.runtime import RuntimePayload
 
 
-PAYLOAD_FILES = (
-    "ds5bridge-kernel-source.tar.zst",
-    "ds5bridge-local-build-plan.json",
-    "ds5bridge-steamos-builder.json",
-)
+PAYLOAD_FILES = ("ds5bridge-kernel-source.tar.zst",)
 
 RUNTIME_FILES = (
     "bin/ds5bridge-runtime",

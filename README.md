@@ -4,7 +4,7 @@
 root Decky Loader plugin that builds the kernel modules locally, supervises the
 bundled runtime and BlueZ hook, and exposes the complete runtime control surface.
 
-The current Stage 7 test release deliberately has a narrow platform scope:
+The current release deliberately has a narrow platform scope:
 
 - SteamOS only;
 - local kernel-module builds only;
@@ -24,6 +24,13 @@ starts. The verified runtime ELF and hook execute from short-lived `/run`
 snapshots so Decky can replace the plugin package without writing over a mapped
 file. They still belong to the same plugin package and have no separate update
 path. Prebuilt module downloads remain out of scope.
+
+`ds5bridge-kernel` publishes source only and has no module Release. During
+packaging this repository creates a deterministic archive directly from one
+pinned kernel-source commit and bundles that small archive in the plugin. Every
+SteamOS machine builds modules for its own complete running kernel. The larger
+SteamOS toolchain image is a downstream asset, downloaded once and reused from
+the user's rootless Podman cache; it never contains a prebuilt DS5Bridge module.
 
 The authoritative design is documented in:
 
@@ -48,9 +55,10 @@ distrobox enter dev -- bash -lc '
 '
 ```
 
-`pnpm package` verifies and stages the pinned kernel and runtime payloads, builds
-the Decky frontend, and writes `out/ds5bridge-steamos-0.2.7.zip`. Ordinary tests and
-the manual local-build integration test never load or unload host modules.
+`pnpm package` archives the pinned sibling `ds5bridge-kernel` commit, verifies
+and stages the runtime payload, builds the Decky frontend, and writes
+`out/ds5bridge-steamos-0.2.8.zip`. Ordinary tests and the manual local-build
+integration test never load or unload host modules.
 
 To exercise the real SteamOS builder without loading modules:
 

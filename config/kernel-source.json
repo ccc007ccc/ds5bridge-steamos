@@ -1,25 +1,29 @@
 {
-  "schema": 1,
-  "repository": "ccc007ccc/ds5bridge-kernel",
+  "schema": 2,
   "source": {
-    "release_tag": "kernel-local-build-source-0007",
-    "revision": "f07cdbeb66f2afa012840a4edb231ff6745f2b5d",
-    "plan_file": "ds5bridge-local-build-plan.json",
-    "plan_sha256": "84af8420604d3b0be695312fd61487aacdeaa1903e2b04ae049ee9d8cf33605e",
-    "archive_file": "ds5bridge-kernel-source.tar.zst",
-    "archive_sha256": "31112ad33c09fb8712bc4c6fabfb90633689833252c7aa3a10cec0e995571253",
-    "archive_size": 131193
+    "repository": "ccc007ccc/ds5bridge-kernel",
+    "revision": "6b0c705dad8bd771b58c871097a261225ecd9a51",
+    "date_epoch": 1785672671,
+    "archive": {
+      "file": "ds5bridge-kernel-source.tar.zst",
+      "format": "tar.zst",
+      "root": "ds5bridge-kernel",
+      "sha256": "2cd3aebc3a21dfe47b15a5883dd336d2dca06485b0b2d7eab1c9840b9fabfb56",
+      "size": 94821
+    }
   },
   "builder": {
-    "release_tag": "kernel-local-build-builder-0004",
-    "descriptor_file": "ds5bridge-steamos-builder.json",
-    "descriptor_sha256": "1812b793b09fa94038f7f206ebb626fc8d7ed6a40c6adc7c13062b4111b40b21",
-    "archive_file": "ds5bridge-steamos-builder-x86_64.oci.tar.zst",
-    "archive_sha256": "65c4d09b8b6241bad46051e720fe76fc202bcd32a6ebeed0ec6d12a0b92687c1",
-    "archive_size": 259511614,
-    "uncompressed_sha256": "2a6a48b75b4fcce40182ebacdee6f05d1feee659c7d3d6c635df055452e03edb",
-    "uncompressed_size": 262068224,
+    "repository": "ccc007ccc/ds5bridge-steamos",
+    "tag": "steamos-toolchain-0001",
+    "architecture": "x86_64",
     "image": "localhost/ds5bridge-steamos-builder:534064d14c6137ec",
-    "context_sha256": "534064d14c6137ec8933801cae576902adaa847a6f347a1d3ac7071462ab0b1b"
+    "base_image": "docker.io/library/archlinux@sha256:9edcc183d2505745a1da7a18bf12833dde174734610c72a5978031191504af1f",
+    "context_sha256": "534064d14c6137ec8933801cae576902adaa847a6f347a1d3ac7071462ab0b1b",
+    "archive": {
+      "file": "ds5bridge-steamos-builder-x86_64.oci.tar.zst",
+      "format": "oci-archive.zst",
+      "sha256": "65c4d09b8b6241bad46051e720fe76fc202bcd32a6ebeed0ec6d12a0b92687c1",
+      "size": 259511614
+    }
   }
 }

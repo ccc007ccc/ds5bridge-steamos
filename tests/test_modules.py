@@ -67,7 +67,6 @@ def receipt(kernel_release: str) -> dict:
                 "size": 1,
                 "version": version,
                 "abi": abi,
-                "implementation_stage": 7 if name.endswith("vhci") else 0,
                 "vermagic": f"{kernel_release} test",
                 "kernel_dependencies": [],
             }
@@ -77,7 +76,6 @@ def receipt(kernel_release: str) -> dict:
         "kind": "ds5bridge_steamos_bundle",
         "kernel_release": kernel_release,
         "source_revision": "a" * 40,
-        "implementation_stage": 7,
         "load_order": list(MODULE_NAMES),
         "modules": modules,
     }

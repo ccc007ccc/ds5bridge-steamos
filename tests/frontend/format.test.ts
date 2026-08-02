@@ -31,6 +31,7 @@ describe("task presentation", () => {
 
   it("keeps stable Chinese labels for backend stages", () => {
     expect(stageLabel("download_headers")).toBe("获取当前内核 headers");
+    expect(stageLabel("verify_payload")).toBe("校验插件捆绑的内核源码");
   });
 
   it("formats elapsed time without estimating completion", () => {

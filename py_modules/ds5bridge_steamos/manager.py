@@ -206,7 +206,6 @@ class ModuleManager:
             "module": module,
             "integration": integration,
             "task": self.task.snapshot,
-            "channel": "stage7-development",
             "error": None if self.startup_error is None else self.startup_error.as_dict(),
         }
 

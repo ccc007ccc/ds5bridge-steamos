@@ -45,7 +45,6 @@ export interface ModuleSnapshot {
   desired_source_revision?: string;
   update_available?: boolean;
   kernel_release?: string;
-  implementation_stage?: number;
   error?: BackendError;
 }
 
@@ -157,6 +156,5 @@ export interface Snapshot {
   module: ModuleSnapshot;
   integration: IntegrationSnapshot;
   task: TaskSnapshot;
-  channel: "stage7-development";
   error: BackendError | null;
 }

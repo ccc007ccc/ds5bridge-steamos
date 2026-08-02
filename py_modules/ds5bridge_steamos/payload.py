@@ -13,6 +13,13 @@ from .platform import HostFacts
 
 _HEX_40 = re.compile(r"^[a-f0-9]{40}$")
 _HEX_64 = re.compile(r"^[a-f0-9]{64}$")
+_FILE_NAME = re.compile(r"^[A-Za-z0-9._+-]+$")
+_GITHUB_REPOSITORY = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+_TAG = re.compile(r"^[A-Za-z0-9._+-]+$")
+
+
+def _matches(pattern: re.Pattern[str], value: object) -> bool:
+    return isinstance(value, str) and pattern.fullmatch(value) is not None
 
 
 def sha256_file(path: Path) -> str:
@@ -71,8 +78,6 @@ class ResolvedTarget:
 class KernelPayload:
     root: Path
     pin: dict[str, Any]
-    plan: dict[str, Any]
-    builder: dict[str, Any]
     source_archive: Path
     builder_archive: Path
 
@@ -81,92 +86,116 @@ class KernelPayload:
         pin_path = plugin_dir / "config/kernel-source.json"
         pin = _json(pin_path)
         payload_root = plugin_dir / "payload/kernel"
-        plan_path = payload_root / pin["source"]["plan_file"]
-        source_archive = payload_root / pin["source"]["archive_file"]
-        descriptor_path = payload_root / pin["builder"]["descriptor_file"]
-        _require_file(plan_path, None, pin["source"]["plan_sha256"])
-        _require_file(source_archive, pin["source"]["archive_size"], pin["source"]["archive_sha256"])
-        _require_file(descriptor_path, None, pin["builder"]["descriptor_sha256"])
-        plan = _json(plan_path)
-        builder = _json(descriptor_path)
-        builder_archive = runtime_dir / "cache/builder" / pin["builder"]["archive_file"]
-        instance = cls(payload_root, pin, plan, builder, source_archive, builder_archive)
+        source = pin.get("source")
+        builder = pin.get("builder")
+        source_descriptor = source.get("archive") if isinstance(source, dict) else None
+        builder_descriptor = builder.get("archive") if isinstance(builder, dict) else None
+        if not isinstance(source_descriptor, dict) or not isinstance(builder_descriptor, dict):
+            raise PluginError("invalid_payload", "kernel payload 配置格式无效")
+        source_file = source_descriptor.get("file")
+        builder_file = builder_descriptor.get("file")
+        if not isinstance(source_file, str) or not isinstance(builder_file, str):
+            raise PluginError("invalid_payload", "kernel payload 文件名无效")
+        source_archive = payload_root / source_file
+        builder_archive = runtime_dir / "cache/builder" / builder_file
+        instance = cls(payload_root, pin, source_archive, builder_archive)
         instance.validate()
+        _require_file(
+            source_archive,
+            source_descriptor["size"],
+            source_descriptor["sha256"],
+        )
         return instance
 
     def validate(self) -> None:
-        source = self.pin.get("source", {})
-        builder_pin = self.pin.get("builder", {})
-        if self.pin.get("schema") != 1 or not _HEX_40.fullmatch(source.get("revision", "")):
-            raise PluginError("invalid_payload", "kernel pin 格式无效")
-        if self.plan.get("schema") != 3 or self.plan.get("repository") != self.pin.get("repository"):
-            raise PluginError("invalid_payload", "local-build plan 格式无效")
-        if self.plan.get("release_tag") != source.get("release_tag"):
-            raise PluginError("invalid_payload", "源码 release 不匹配")
-        plan_source = self.plan.get("source", {})
-        archive = plan_source.get("archive", {})
+        source = self.pin.get("source")
+        builder = self.pin.get("builder")
         if (
-            plan_source.get("revision") != source.get("revision")
-            or archive.get("file") != source.get("archive_file")
-            or archive.get("sha256") != source.get("archive_sha256")
-            or archive.get("size") != source.get("archive_size")
+            self.pin.get("schema") != 2
+            or set(self.pin) != {"schema", "source", "builder"}
+            or not isinstance(source, dict)
+            or not isinstance(builder, dict)
         ):
-            raise PluginError("invalid_payload", "源码 archive 与 plan 不匹配")
+            raise PluginError("invalid_payload", "kernel payload 配置格式无效")
+        source_archive = source.get("archive")
+        builder_archive = builder.get("archive")
         if (
-            self.builder.get("schema") != 1
-            or self.builder.get("repository") != self.pin.get("repository")
-            or not _HEX_40.fullmatch(self.builder.get("source_revision", ""))
+            set(source) != {"repository", "revision", "date_epoch", "archive"}
+            or not _matches(_GITHUB_REPOSITORY, source.get("repository"))
+            or not _matches(_HEX_40, source.get("revision"))
+            or not isinstance(source.get("date_epoch"), int)
+            or isinstance(source.get("date_epoch"), bool)
+            or source["date_epoch"] <= 0
+            or not isinstance(source_archive, dict)
+            or set(source_archive) != {"file", "format", "root", "sha256", "size"}
+            or source_archive.get("file") != "ds5bridge-kernel-source.tar.zst"
+            or source_archive.get("format") != "tar.zst"
+            or source_archive.get("root") != "ds5bridge-kernel"
+            or not _matches(_HEX_64, source_archive.get("sha256"))
+            or not isinstance(source_archive.get("size"), int)
+            or isinstance(source_archive.get("size"), bool)
+            or source_archive["size"] <= 0
         ):
-            raise PluginError("invalid_payload", "builder descriptor 格式无效")
-        for key in (
-            "release_tag",
-            "image",
-            "context_sha256",
+            raise PluginError("invalid_payload", "固定内核源码配置无效")
+        if (
+            set(builder)
+            != {
+                "repository",
+                "tag",
+                "architecture",
+                "image",
+                "base_image",
+                "context_sha256",
+                "archive",
+            }
+            or not _matches(_GITHUB_REPOSITORY, builder.get("repository"))
+            or not _matches(_TAG, builder.get("tag"))
+            or builder.get("architecture") != "x86_64"
+            or not isinstance(builder.get("image"), str)
+            or not builder["image"].startswith("localhost/ds5bridge-steamos-builder:")
+            or not isinstance(builder.get("base_image"), str)
+            or re.fullmatch(r"[^\s]+@sha256:[a-f0-9]{64}", builder["base_image"]) is None
+            or not _matches(_HEX_64, builder.get("context_sha256"))
+            or not isinstance(builder_archive, dict)
+            or set(builder_archive) != {"file", "format", "sha256", "size"}
+            or builder_archive.get("file")
+            != "ds5bridge-steamos-builder-x86_64.oci.tar.zst"
+            or builder_archive.get("format") != "oci-archive.zst"
+            or not _matches(_HEX_64, builder_archive.get("sha256"))
+            or not isinstance(builder_archive.get("size"), int)
+            or isinstance(builder_archive.get("size"), bool)
+            or builder_archive["size"] <= 0
         ):
-            if self.builder.get(key) != builder_pin.get(key):
-                raise PluginError("invalid_payload", f"builder {key} 不匹配")
-        descriptor_archive = self.builder.get("archive", {})
-        pin_keys = {
-            "file": "archive_file",
-            "sha256": "archive_sha256",
-            "size": "archive_size",
-            "uncompressed_sha256": "uncompressed_sha256",
-            "uncompressed_size": "uncompressed_size",
-        }
-        for key, pin_key in pin_keys.items():
-            if descriptor_archive.get(key) != builder_pin.get(pin_key):
-                raise PluginError("invalid_payload", f"builder archive {key} 不匹配")
-        matches = [
-            value
-            for value in self.plan.get("builders", [])
-            if value.get("provider") == "steamos" and value.get("architecture") == "x86_64"
-        ]
-        if len(matches) != 1 or matches[0] != {key: value for key, value in self.builder.items() if key not in {"schema", "repository", "source_revision"}}:
-            raise PluginError("invalid_payload", "plan 中的 SteamOS builder 不匹配")
+            raise PluginError("invalid_payload", "SteamOS 编译环境配置无效")
+        if not _matches(_FILE_NAME, source_archive["file"]) or not _matches(
+            _FILE_NAME, builder_archive["file"]
+        ):
+            raise PluginError("invalid_payload", "kernel payload 文件名无效")
 
     @property
     def builder_url(self) -> str:
-        repository = self.pin["repository"]
-        tag = self.pin["builder"]["release_tag"]
-        file = self.pin["builder"]["archive_file"]
+        builder = self.pin["builder"]
+        repository = builder["repository"]
+        tag = builder["tag"]
+        file = builder["archive"]["file"]
         return f"https://github.com/{repository}/releases/download/{tag}/{file}"
 
     def resolve(self, host: HostFacts) -> ResolvedTarget:
-        source = self.plan["source"]
-        builder = self.plan["builders"][0]
+        source = self.pin["source"]
+        builder = self.pin["builder"]
         values = {
             "source_revision": source["revision"],
+            "source_archive": source["archive"]["sha256"],
             "architecture": host.architecture,
             "kernel_package": host.kernel_package,
             "kernel_version": host.kernel_version,
             "kernel_release": host.kernel_release,
             "headers_package": host.headers_package,
             "headers_version": host.headers_version,
-            "headers_sha256": "dynamic",
             "input_kind": "steamos_archive",
             "input_value": host.repository_suffix,
-            "builder_provider": builder["provider"],
-            "builder_release": builder["release_tag"],
+            "builder_repository": builder["repository"],
+            "builder_tag": builder["tag"],
             "builder_image": builder["image"],
             "builder_archive": builder["archive"]["sha256"],
             "base_image": builder["base_image"],
@@ -189,5 +218,5 @@ class KernelPayload:
             builder_image=builder["image"],
             builder_context_sha256=builder["context_sha256"],
             builder_base_image=builder["base_image"],
-            builder_release_tag=builder["release_tag"],
+            builder_release_tag=builder["tag"],
         )

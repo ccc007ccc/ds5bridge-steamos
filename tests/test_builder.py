@@ -49,6 +49,15 @@ class OwnedImagesRunner:
         raise AssertionError(arguments)
 
 
+class CaptureRunner:
+    def __init__(self) -> None:
+        self.arguments: list[str] | None = None
+
+    async def run(self, arguments: list[str], **__: object) -> CommandResult:
+        self.arguments = arguments
+        raise PluginError("captured", "captured")
+
+
 class InvalidPayload:
     def resolve(self, _: HostFacts) -> object:
         return object()
@@ -91,7 +100,7 @@ class BuilderInspectTests(unittest.IsolatedAsyncioTestCase):
             commands=CommandPaths(),
         )
 
-    async def test_builder_uses_descriptor_revision_not_kernel_source_revision(self) -> None:
+    async def test_builder_reuse_is_independent_of_kernel_source_revision(self) -> None:
         payload = SimpleNamespace(
             pin={
                 "source": {"revision": "1" * 40},
@@ -100,7 +109,6 @@ class BuilderInspectTests(unittest.IsolatedAsyncioTestCase):
                     "context_sha256": "b" * 64,
                 },
             },
-            builder={"source_revision": "2" * 40},
         )
         builder = LocalBuilder(
             Path("/tmp/runtime"),
@@ -143,6 +151,57 @@ class BuilderInspectTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(runner.list_arguments)
         self.assertIn("label=org.ds5bridge.local-build-provider=steamos", runner.list_arguments)
         self.assertIn("reference=localhost/ds5bridge-steamos-builder:*", runner.list_arguments)
+
+    async def test_compile_executes_the_script_from_bundled_source(self) -> None:
+        runner = CaptureRunner()
+        builder = LocalBuilder(
+            Path("/tmp/runtime"),
+            SimpleNamespace(),
+            runner,
+            SimpleNamespace(log=lambda _: None),
+            SimpleNamespace(),
+            SimpleNamespace(),
+        )
+        target = SimpleNamespace(
+            id="local-test",
+            kernel_release="test",
+            kernel_package="linux-test",
+            kernel_version="1-1",
+            headers_package="linux-test-headers",
+            headers_version="1-1",
+            architecture="x86_64",
+            lock_sha256="1" * 64,
+            builder_base_image="example.test/base@sha256:" + "2" * 64,
+            builder_context_sha256="3" * 64,
+            source_revision="4" * 40,
+            source_date_epoch=123,
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            with self.assertRaisesRegex(PluginError, "captured"):
+                await builder._compile(
+                    self.host(),
+                    target,
+                    "sha256:" + "5" * 64,
+                    root / "source",
+                    root / "headers",
+                    {"sha256": "6" * 64},
+                    root,
+                    "a",
+                )
+
+        self.assertIsNotNone(runner.arguments)
+        assert runner.arguments is not None
+        entrypoint = runner.arguments.index("--entrypoint")
+        self.assertEqual(
+            runner.arguments[entrypoint + 1],
+            "/usr/bin/bash",
+        )
+        self.assertEqual(runner.arguments[-2], "sha256:" + "5" * 64)
+        self.assertEqual(
+            runner.arguments[-1],
+            "/src/tools/kernel-builder/build-module.sh",
+        )
 
     async def test_decky_cleanup_removes_all_owned_builder_images_and_cache(self) -> None:
         first = f"sha256:{'a' * 64}"

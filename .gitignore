@@ -5,6 +5,7 @@ coverage/
 __pycache__/
 *.pyc
 .pytest_cache/
+.kernel-source/
 payload/kernel/*
 !payload/kernel/.gitkeep
 payload/runtime/*

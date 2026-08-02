@@ -11,6 +11,11 @@ Decky Loader 是唯一监督器。插件没有自己的 systemd 服务、独立�
 更新流程；前端、Python 后端、runtime、hook 和固定源码 payload 随同一个 Decky
 插件包升级。
 
+内核仓库只发布源码 commit，不发布内核模块或源码 Release。插件打包时直接对固定
+commit 执行确定性 `git archive`，把约 100 KiB 的源码归档放进插件；每台机器都
+为自己的完整运行内核编译。约 248 MiB 的 SteamOS 编译工具链是本下游维护的独立
+缓存资产，只在首次使用或工具链真正变化时下载，其中不含预编译 DS5Bridge 模块。
+
 ```text
 Quick Access / 全屏 UI
           │ Decky 固定 RPC
@@ -71,14 +76,14 @@ Runtime 设置由上游 runtime 原子保存；插件只代理协议，不复制
 
 ```text
 DECKY_PLUGIN_DIR/
-  payload/kernel/             固定内核源码与构建计划
+  payload/kernel/             固定 commit 的内核源码归档
   payload/runtime/            固定 runtime、hook、控制合同
 
 DECKY_PLUGIN_RUNTIME_DIR/
   state.json                  模块活动收据
   task.json                   可恢复任务快照
   modules/                    已验证模块 bundle
-  cache/builder/              rootless Podman builder 缓存
+  cache/builder/              SteamOS 工具链下载缓存
 
 /run/ds5bridge-steamos/       hook、runtime 执行快照与当前会话；重启即失效
 /var/lib/ds5bridge-steamos/   root 私有 runtime 设置
@@ -104,4 +109,3 @@ DECKY_PLUGIN_RUNTIME_DIR/
 
 - 预编译模块在线下载；
 - 其他 Linux 发行版；
-- Stable/Stage 8 宣称。当前仍是 Stage 7 硬件测试版本。

@@ -1,6 +1,6 @@
 {
   "name": "ds5bridge-steamos",
-  "version": "0.2.7",
+  "version": "0.2.8",
   "private": true,
   "type": "module",
   "scripts": {

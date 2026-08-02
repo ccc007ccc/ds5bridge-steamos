@@ -18,8 +18,6 @@ REQUIRED = (
     Path("config/kernel-source.json"),
     Path("config/runtime.json"),
     Path("payload/kernel/ds5bridge-kernel-source.tar.zst"),
-    Path("payload/kernel/ds5bridge-local-build-plan.json"),
-    Path("payload/kernel/ds5bridge-steamos-builder.json"),
     Path("payload/runtime/bin/ds5bridge-runtime"),
     Path("payload/runtime/lib/libds5bridge_bluez_hook.so"),
     Path("payload/runtime/contracts/control-api.v1.json"),

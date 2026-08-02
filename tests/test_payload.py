@@ -8,93 +8,62 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from ds5bridge_steamos.errors import PluginError
 from ds5bridge_steamos.payload import KernelPayload
 from ds5bridge_steamos.platform import CommandPaths, HostFacts
 
 
-def write_json(path: Path, value: object) -> str:
-    encoded = (json.dumps(value, sort_keys=True) + "\n").encode()
-    path.write_bytes(encoded)
-    return hashlib.sha256(encoded).hexdigest()
+def write_json(path: Path, value: object) -> None:
+    path.write_text(json.dumps(value, sort_keys=True) + "\n", encoding="utf-8")
 
 
-class PayloadTests(unittest.TestCase):
-    def test_payload_resolves_current_kernel_without_a_target_table(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
-            plugin = Path(temporary) / "plugin"
-            runtime = Path(temporary) / "runtime"
-            payload = plugin / "payload/kernel"
-            config = plugin / "config"
-            payload.mkdir(parents=True)
-            config.mkdir()
-            source_archive = payload / "source.tar.zst"
-            source_archive.write_bytes(b"source")
-            source_digest = hashlib.sha256(b"source").hexdigest()
-            builder_archive = {
-                "file": "builder.tar.zst",
+def pin(source_digest: str, source_size: int) -> dict[str, object]:
+    return {
+        "schema": 2,
+        "source": {
+            "repository": "owner/kernel",
+            "revision": "6" * 40,
+            "date_epoch": 123,
+            "archive": {
+                "file": "ds5bridge-kernel-source.tar.zst",
+                "format": "tar.zst",
+                "root": "ds5bridge-kernel",
+                "sha256": source_digest,
+                "size": source_size,
+            },
+        },
+        "builder": {
+            "repository": "owner/steamos",
+            "tag": "steamos-toolchain-test",
+            "architecture": "x86_64",
+            "image": "localhost/ds5bridge-steamos-builder:" + "4" * 16,
+            "base_image": "example.test/base@sha256:" + "3" * 64,
+            "context_sha256": "4" * 64,
+            "archive": {
+                "file": "ds5bridge-steamos-builder-x86_64.oci.tar.zst",
                 "format": "oci-archive.zst",
                 "sha256": "1" * 64,
                 "size": 123,
-                "uncompressed_sha256": "2" * 64,
-                "uncompressed_size": 456,
-            }
-            builder = {
-                "provider": "steamos",
-                "architecture": "x86_64",
-                "release_tag": "kernel-local-build-builder-test",
-                "archive": builder_archive,
-                "base_image": "example.test/base@sha256:" + "3" * 64,
-                "context_sha256": "4" * 64,
-                "holo_keyring_sha256": "5" * 64,
-                "holo_keyring_url": "https://steamdeck-packages.steamos.cloud/keyring",
-                "image": "localhost/ds5bridge-steamos-builder:" + "4" * 16,
-            }
-            plan = {
-                "schema": 3,
-                "repository": "owner/kernel",
-                "release_tag": "kernel-local-build-source-test",
-                "source": {
-                    "revision": "6" * 40,
-                    "date_epoch": 123,
-                    "archive": {
-                        "file": "source.tar.zst",
-                        "format": "tar.zst",
-                        "root": "ds5bridge-kernel",
-                        "sha256": source_digest,
-                        "size": len(b"source"),
-                    },
-                },
-                "builders": [builder],
-            }
-            plan_digest = write_json(payload / "plan.json", plan)
-            descriptor = dict(builder, schema=1, repository="owner/kernel", source_revision="6" * 40)
-            descriptor_digest = write_json(payload / "builder.json", descriptor)
-            pin = {
-                "schema": 1,
-                "repository": "owner/kernel",
-                "source": {
-                    "release_tag": plan["release_tag"],
-                    "revision": "6" * 40,
-                    "plan_file": "plan.json",
-                    "plan_sha256": plan_digest,
-                    "archive_file": "source.tar.zst",
-                    "archive_sha256": source_digest,
-                    "archive_size": len(b"source"),
-                },
-                "builder": {
-                    "release_tag": builder["release_tag"],
-                    "descriptor_file": "builder.json",
-                    "descriptor_sha256": descriptor_digest,
-                    "archive_file": builder_archive["file"],
-                    "archive_sha256": builder_archive["sha256"],
-                    "archive_size": builder_archive["size"],
-                    "uncompressed_sha256": builder_archive["uncompressed_sha256"],
-                    "uncompressed_size": builder_archive["uncompressed_size"],
-                    "image": builder["image"],
-                    "context_sha256": builder["context_sha256"],
-                },
-            }
-            write_json(config / "kernel-source.json", pin)
+            },
+        },
+    }
+
+
+class PayloadTests(unittest.TestCase):
+    def test_bundled_source_resolves_current_kernel_without_remote_metadata(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            plugin = Path(temporary) / "plugin"
+            runtime = Path(temporary) / "runtime"
+            payload_root = plugin / "payload/kernel"
+            config = plugin / "config"
+            payload_root.mkdir(parents=True)
+            config.mkdir()
+            source = b"source"
+            source_archive = payload_root / "ds5bridge-kernel-source.tar.zst"
+            source_archive.write_bytes(source)
+            source_digest = hashlib.sha256(source).hexdigest()
+            write_json(config / "kernel-source.json", pin(source_digest, len(source)))
+
             account = pwd.getpwuid(os.getuid())
             host = HostFacts(
                 architecture="x86_64",
@@ -111,9 +80,32 @@ class PayloadTests(unittest.TestCase):
                 runtime_dir=f"/run/user/{account.pw_uid}",
                 commands=CommandPaths(),
             )
-            resolved = KernelPayload.load(plugin, runtime).resolve(host)
+            payload = KernelPayload.load(plugin, runtime)
+            resolved = payload.resolve(host)
+
             self.assertEqual(resolved.kernel_release, "6.16.12-test")
             self.assertTrue(resolved.id.startswith("local-x86_64-"))
+            self.assertEqual(
+                payload.builder_url,
+                "https://github.com/owner/steamos/releases/download/"
+                "steamos-toolchain-test/ds5bridge-steamos-builder-x86_64.oci.tar.zst",
+            )
+            self.assertFalse((payload_root / "ds5bridge-local-build-plan.json").exists())
+            self.assertFalse((payload_root / "ds5bridge-steamos-builder.json").exists())
+
+    def test_bundled_source_hash_is_mandatory(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            plugin = Path(temporary) / "plugin"
+            payload_root = plugin / "payload/kernel"
+            config = plugin / "config"
+            payload_root.mkdir(parents=True)
+            config.mkdir()
+            source = payload_root / "ds5bridge-kernel-source.tar.zst"
+            source.write_bytes(b"changed")
+            write_json(config / "kernel-source.json", pin("0" * 64, len(b"changed")))
+
+            with self.assertRaisesRegex(PluginError, "校验失败"):
+                KernelPayload.load(plugin, Path(temporary) / "runtime")
 
 
 if __name__ == "__main__":
