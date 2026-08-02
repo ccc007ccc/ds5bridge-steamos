@@ -114,7 +114,7 @@ class FakeRuntime:
         return {
             "state": "running" if self.running else "stopped",
             "version": "test",
-            "protocol_version": 19,
+            "protocol_version": 20,
             "pid": None,
             "status": None,
             "telemetry": None,

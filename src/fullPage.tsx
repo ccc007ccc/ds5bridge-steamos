@@ -5,10 +5,11 @@ import {
   DialogControlsSectionHeader,
   Field,
   Focusable,
+  Navigation,
   SidebarNavigation,
   SteamSpinner,
 } from "@decky/ui";
-import { FaListAlt, FaMicrochip, FaTrash, FaVolumeUp } from "react-icons/fa";
+import { FaGithub, FaInfoCircle, FaListAlt, FaMicrochip, FaTrash, FaVolumeUp } from "react-icons/fa";
 
 import { moduleStateLabel, shortRevision } from "./format";
 import { ActionContent, confirmDelete, primaryAction } from "./moduleActions";
@@ -21,6 +22,13 @@ export const FULL_PAGE_ROUTE = "/ds5bridge";
 export const FULL_PAGE_AUDIO_ROUTE = `${FULL_PAGE_ROUTE}/audio`;
 export const FULL_PAGE_MODULE_ROUTE = `${FULL_PAGE_ROUTE}/modules`;
 const FULL_PAGE_TASK_ROUTE = `${FULL_PAGE_ROUTE}/tasks`;
+const FULL_PAGE_ABOUT_ROUTE = `${FULL_PAGE_ROUTE}/about`;
+const PLUGIN_VERSION = "0.2.10";
+const SOURCE_REPOSITORIES = [
+  ["SteamOS 插件", "https://github.com/ccc007ccc/ds5bridge-steamos"],
+  ["Runtime", "https://github.com/ccc007ccc/ds5bridge-runtime"],
+  ["内核模块", "https://github.com/ccc007ccc/ds5bridge-kernel"],
+] as const;
 
 function Notice({ message, code }: { message: string; code?: string | null }) {
   return (
@@ -125,6 +133,29 @@ function TaskPage({ snapshot }: { snapshot: Snapshot }) {
   );
 }
 
+function AboutPage({ snapshot }: { snapshot: Snapshot }) {
+  const valueStyle = { color: "var(--gpSystemLightestGrey)", fontFamily: "monospace" };
+  return (
+    <DialogBody>
+      <DialogControlsSection>
+        <DialogControlsSectionHeader>版本</DialogControlsSectionHeader>
+        <Field label="SteamOS 插件"><span style={valueStyle}>{PLUGIN_VERSION}</span></Field>
+        <Field label="Runtime"><span style={valueStyle}>{snapshot.integration.runtime.version ?? "未运行"}</span></Field>
+      </DialogControlsSection>
+      <DialogControlsSection>
+        <DialogControlsSectionHeader>源代码</DialogControlsSectionHeader>
+        <Focusable style={{ display: "flex", flexWrap: "wrap", gap: "12px" }}>
+          {SOURCE_REPOSITORIES.map(([label, url]) => (
+            <DialogButton key={url} onClick={() => Navigation.NavigateToExternalWeb(url)} style={{ minWidth: "240px" }}>
+              <ActionContent icon={<FaGithub aria-hidden="true" />} label={label} />
+            </DialogButton>
+          ))}
+        </Focusable>
+      </DialogControlsSection>
+    </DialogBody>
+  );
+}
+
 export function FullPage() {
   const state = useSnapshot();
   if (!state.snapshot) {
@@ -164,6 +195,12 @@ export function FullPage() {
           icon: <FaListAlt />,
           route: FULL_PAGE_TASK_ROUTE,
           title: "任务日志",
+        },
+        {
+          content: <AboutPage snapshot={state.snapshot} />,
+          icon: <FaInfoCircle />,
+          route: FULL_PAGE_ABOUT_ROUTE,
+          title: "关于",
         },
       ]}
       showTitle

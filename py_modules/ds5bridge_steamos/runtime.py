@@ -18,7 +18,7 @@ from .errors import PluginError
 from .storage import atomic_write_json, ensure_directory, read_json
 from .task import sanitize_log
 
-PROTOCOL_VERSION = 19
+PROTOCOL_VERSION = 20
 MONITOR_HZ = 2
 START_TIMEOUT_SECONDS = 10.0
 STOP_TIMEOUT_SECONDS = 20.0
@@ -346,7 +346,7 @@ class RuntimeProcess:
         if not self.running:
             raise PluginError("runtime_unavailable", "请先启用 DS5Bridge")
         result = await self.request(method, params)
-        if method not in {"audio.buffer", "audio.pace", "audio.test"}:
+        if method not in {"audio.buffer", "audio.pace"}:
             self.status = result
         else:
             try:

@@ -90,9 +90,14 @@ function StatusView({ snapshot }: { snapshot: Snapshot }) {
         {status?.real_mac ? <Field label="实体地址"><span style={valueStyle}>{status.real_mac}</span></Field> : null}
         {status?.virtual_mac ? <Field label="虚拟地址"><span style={valueStyle}>{status.virtual_mac}</span></Field> : null}
         {status?.reason ? <Field label="阻止原因"><span style={valueStyle}>{status.reason}</span></Field> : null}
-        {status?.state === "bridged" && telemetry?.rate_hz ? (
-          <Field label="输入采样率">
+        {status?.state === "bridged" && telemetry ? (
+          <Field label="蓝牙输入到达率">
             <span style={valueStyle}>{telemetry.rate_hz.toFixed(1)} Hz</span>
+          </Field>
+        ) : null}
+        {status ? (
+          <Field label="虚拟 USB 上报">
+            <span style={valueStyle}>{status.input.poll_mode === "realtime" ? "实时" : `${status.input.poll_mode} Hz`}</span>
           </Field>
         ) : null}
         {status?.state === "bridged" && telemetry && telemetry.link !== "unknown" ? (
@@ -101,7 +106,7 @@ function StatusView({ snapshot }: { snapshot: Snapshot }) {
           </Field>
         ) : null}
         {status?.state === "bridged" && telemetry ? (
-          <Field label=">10 ms 输入间隔">
+          <Field label=">10 ms 到达间隔">
             <span style={valueStyle}>{telemetry.stalls_per_second.toFixed(1)} 次/秒</span>
           </Field>
         ) : null}
@@ -127,8 +132,8 @@ function InputControls({ snapshot, busy, control }: { snapshot: Snapshot; busy: 
     <PanelSection title="输入">
       <PanelSectionRow>
         <DropdownItem
-          label="USB 输入轮询"
-          description="实时模式延迟最低；固定模式用于兼容或诊断。"
+          label="虚拟 USB 上报模式"
+          description="实时只转发新蓝牙状态；250/500 Hz 会重复最近状态，不会限制蓝牙输入到达率。"
           disabled={busy}
           rgOptions={status.input.poll_mode_choices.map((mode) => ({
             data: mode,

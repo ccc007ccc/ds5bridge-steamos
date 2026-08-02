@@ -95,7 +95,7 @@ class FakeIntegration:
             "runtime": {
                 "state": "stopped",
                 "version": "test",
-                "protocol_version": 19,
+                "protocol_version": 20,
                 "pid": None,
                 "status": None,
                 "telemetry": None,

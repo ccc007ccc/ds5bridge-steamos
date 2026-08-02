@@ -11,7 +11,7 @@ The current release deliberately has a narrow platform scope:
 - persistent, recoverable task progress;
 - state-driven Quick Access status with a full-screen advanced interface;
 - one transactional switch for modules, the BlueZ hook and runtime;
-- controller, feedback, audio and microphone controls from protocol 19;
+- controller, feedback, audio and microphone controls from protocol 20;
 - transactional install and update;
 - explicit module-file deletion;
 - complete cleanup when Decky Loader removes the plugin, including forced shutdowns.
@@ -57,7 +57,7 @@ distrobox enter dev -- bash -lc '
 
 `pnpm package` archives the pinned sibling `ds5bridge-kernel` commit, verifies
 and stages the runtime payload, builds the Decky frontend, and writes
-`out/ds5bridge-steamos-0.2.9.zip`. Ordinary tests and the manual local-build
+`out/ds5bridge-steamos-0.2.10.zip`. Ordinary tests and the manual local-build
 integration test never load or unload host modules.
 
 To exercise the real SteamOS builder without loading modules:

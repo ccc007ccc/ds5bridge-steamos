@@ -85,6 +85,7 @@ export interface RuntimeAudioStatus {
   output_route_choices: Array<"auto" | "builtin" | "headset" | "off">;
   haptics: boolean;
   mic: boolean;
+  test_mode: "off" | "speaker" | "haptics";
   microphone_source: "auto" | "builtin" | "headset" | "off";
   microphone_source_choices: Array<"auto" | "builtin" | "headset" | "off">;
   speaker_hardware_gain: number;

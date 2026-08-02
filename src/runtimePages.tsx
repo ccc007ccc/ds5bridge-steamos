@@ -11,7 +11,14 @@ import {
 } from "@decky/ui";
 import { useEffect, useRef, useState } from "react";
 import type { ComponentProps } from "react";
+import { FaPlay, FaStop } from "react-icons/fa";
 
+import {
+  audioTestButtonLabel,
+  audioTestNeedsStop,
+  nextAudioTestMode,
+} from "./audioTest";
+import type { ActiveAudioTestMode } from "./audioTest";
 import type {
   RuntimeAudioStatus,
   Snapshot,
@@ -129,6 +136,23 @@ export function AudioHapticsPage({ snapshot, busy, control, requestError }: Runt
   const meter = status?.state === "bridged" && runtime.telemetry
     ? Math.max(0, Math.min(100, runtime.telemetry.mic_level * 100))
     : null;
+  const testMode = audio?.test_mode ?? "off";
+  const testModeRef = useRef(testMode);
+  testModeRef.current = testMode;
+  useEffect(() => () => {
+    if (audioTestNeedsStop(testModeRef.current)) {
+      void control("audio.test", { mode: "stop" });
+    }
+  }, [control]);
+  const setTestMode = (mode: ActiveAudioTestMode) => {
+    void control("audio.test", { mode: nextAudioTestMode(testMode, mode) });
+  };
+  const testButtonContent = (mode: ActiveAudioTestMode) => (
+    <span style={{ alignItems: "center", display: "inline-flex", gap: "8px", justifyContent: "center" }}>
+      {testMode === mode ? <FaStop aria-hidden="true" /> : <FaPlay aria-hidden="true" />}
+      <span>{audioTestButtonLabel(testMode, mode)}</span>
+    </span>
+  );
   return (
     <DialogBody>
       <RuntimeUnavailable requestError={requestError} snapshot={snapshot} />
@@ -227,6 +251,22 @@ export function AudioHapticsPage({ snapshot, busy, control, requestError }: Runt
               disabled={disabled}
               onCommit={(value) => void control("audio.pace", { interval_us: value })}
             />
+            <Focusable style={{ display: "flex", flexWrap: "wrap", gap: "12px", paddingTop: "8px" }}>
+              <DialogButton
+                disabled={disabled || status?.state !== "bridged"}
+                onClick={() => setTestMode("speaker")}
+                style={{ minWidth: "220px" }}
+              >
+                {testButtonContent("speaker")}
+              </DialogButton>
+              <DialogButton
+                disabled={disabled || status?.state !== "bridged"}
+                onClick={() => setTestMode("haptics")}
+                style={{ minWidth: "220px" }}
+              >
+                {testButtonContent("haptics")}
+              </DialogButton>
+            </Focusable>
           </>
         ) : null}
       </DialogControlsSection>
@@ -264,14 +304,8 @@ export function AudioHapticsPage({ snapshot, busy, control, requestError }: Runt
         </DialogControlsSection>
       ) : null}
       <DialogControlsSection>
-        <DialogControlsSectionHeader>测试与重置</DialogControlsSectionHeader>
+        <DialogControlsSectionHeader>重置</DialogControlsSectionHeader>
         <Focusable style={{ display: "flex", flexWrap: "wrap", gap: "12px" }}>
-          <DialogButton disabled={disabled || status?.state !== "bridged"} onClick={() => void control("audio.test", { tone: true, tone_ms: 3000 })}>
-            播放提示音
-          </DialogButton>
-          <DialogButton disabled={disabled || status?.state !== "bridged"} onClick={() => void control("audio.test", { tone: true, tone_ms: 3000, rumble: true, rumble_ms: 1000 })}>
-            提示音与震动
-          </DialogButton>
           <DialogButton disabled={disabled} onClick={() => void control("settings.reset", { scope: "audio" })}>
             恢复音频默认值
           </DialogButton>

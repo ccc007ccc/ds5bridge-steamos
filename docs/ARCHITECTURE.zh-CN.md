@@ -43,7 +43,7 @@ Quick Access / 全屏 UI
 6. 写入 `/run/systemd/system/bluetooth.service.d` 临时 drop-in 并重启 BlueZ；
 7. 从 `/proc/<bluez-pid>/maps` 验证新 hook 已实际加载；
 8. 按 SHA-256 把 runtime ELF 固化到 `/run/ds5bridge-steamos/executables`；
-9. 由插件直接启动该临时快照并核对协议 19 控制 socket。
+9. 由插件直接启动该临时快照并核对协议 20 控制 socket。
 
 这里使用 BlueZ 的 systemd drop-in，是因为 hook 只能在 BlueZ 进程启动时注入；它
 不等于给 DS5Bridge 增加独立服务。hook 必须暂存到 `/run`，因为 SteamOS 的
@@ -62,15 +62,17 @@ Python 后端保持一个 2 Hz 的有界状态订阅，只缓存 runtime 的真�
 `telemetry`。前端不维护第二套设置状态，也不显示伪造的 0。设置请求只能转发合同
 允许的方法：
 
-- 输入轮询、无操作断开；
+- 虚拟 USB 上报模式、无操作断开；
 - 普通震动、HD 触觉和自适应扳机调整；
 - 声音输出、触觉声道、扬声器 dB 增益、音频缓冲和发送间隔；
 - 扬声器/触觉左右声道校准；
 - 麦克风授权、来源和校准；
-- 有界提示音/震动自测；
+- 互斥且可停止的循环扬声器/HD 触觉音频自测；
 - 输入和音频独立恢复默认值。
 
 Runtime 设置由上游 runtime 原子保存；插件只代理协议，不复制业务逻辑。
+“关于”页的 runtime 版本直接读取同一状态快照，插件版本随包固定；源码入口分别
+指向 SteamOS 下游、runtime 和内核仓库。
 
 ## 目录与所有权
 

@@ -184,7 +184,7 @@ class ModuleManager:
                 "runtime": {
                     "state": "stopped",
                     "version": None,
-                    "protocol_version": 19,
+                    "protocol_version": 20,
                     "pid": None,
                     "status": None,
                     "telemetry": None,
