@@ -63,10 +63,11 @@ WirePlumber profile 策略不依赖易变的 ALSA `Controller`/`Controller_1` �
 `Mic`。该钩子只在插孔/profile 事件发生时运行，不进入音频热路径，也不会影响
 同时连接的原生 USB 手柄；Decky 卸载会删除规则和钩子。
 
-每次 runtime 从未连接进入 `bridged` 时，插件只读核对 PipeWire 图中的虚拟声卡、
+runtime 进入 `bridged` 后，插件以 5 秒间隔低频核对 PipeWire 图中的虚拟声卡、
 内部四声道 ALSA 节点及其链接。若重枚举期间的临时 `EBUSY` 使内部节点丢失，插件
-只将该声卡切到 `off` 再恢复原 profile；健康图不执行任何操作，也不重启全局
-PipeWire 或 WirePlumber 服务。
+先从 PipeWire 动态取得 ALSA card 编号；原始 playback PCM 仍被游戏占用时只等待，
+全部关闭后才将该声卡切到 `off` 再恢复原 profile。健康图不执行任何操作，也不重启
+全局 PipeWire 或 WirePlumber 服务；桥接停止后监控任务立即取消。
 
 原生 DualSense UCM 的内置麦克风读取 raw capture channel 0，耳麦麦克风暴露两个
 capture channel。Runtime 把解码后的单声道样本等值写入两个 raw channel，因此

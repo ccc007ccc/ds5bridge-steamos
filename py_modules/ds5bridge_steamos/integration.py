@@ -51,6 +51,7 @@ WIREPLUMBER_SCRIPT_MARKER = "-- DS5Bridge SteamOS managed profile policy v2\n"
 PIPEWIRE_DEVICE_MARKER = "usb-ds5bridge-v"
 PIPEWIRE_SETTLE_SECONDS = 2.0
 PIPEWIRE_RECOVERY_SECONDS = 2.0
+PIPEWIRE_HEALTH_INTERVAL_SECONDS = 5.0
 
 UDEV_RULE = (
     UDEV_MARKER
@@ -221,6 +222,7 @@ SimpleEventHook {
 class PipeWireAudioState:
     card_name: str
     profile_name: str
+    alsa_card: int
     healthy: bool
 
 
@@ -258,6 +260,7 @@ def _pipewire_audio_state(graph: Any) -> PipeWireAudioState | None:
     if not isinstance(device_id, int) or not isinstance(props, dict) or not isinstance(params, dict):
         raise PluginError("pipewire_invalid_state", "DS5Bridge 音频设备状态不完整")
     card_name = props.get("device.name")
+    alsa_card = props.get("api.alsa.card")
     profiles = params.get("Profile")
     profile = profiles[0] if isinstance(profiles, list) and len(profiles) == 1 else None
     profile_name = profile.get("name") if isinstance(profile, dict) else None
@@ -266,6 +269,9 @@ def _pipewire_audio_state(graph: Any) -> PipeWireAudioState | None:
         or not card_name.startswith("alsa_card.usb-")
         or len(card_name) > 256
         or "\x00" in card_name
+        or not isinstance(alsa_card, int)
+        or isinstance(alsa_card, bool)
+        or not 0 <= alsa_card <= 4095
         or not isinstance(profile_name, str)
         or len(profile_name) > 256
         or "\x00" in profile_name
@@ -309,6 +315,7 @@ def _pipewire_audio_state(graph: Any) -> PipeWireAudioState | None:
     return PipeWireAudioState(
         card_name=card_name,
         profile_name=profile_name,
+        alsa_card=alsa_card,
         healthy=profile_name != "off" and bool(internal_ids) and linked,
     )
 
@@ -579,8 +586,6 @@ class BridgeIntegration:
         self.error: dict[str, Any] | None = None
         self.legacy_detected = False
         self._audio_recovery_task: asyncio.Task[None] | None = None
-        self._audio_bridge_active = False
-        self._audio_bridge_attempted = False
 
     @property
     def commands(self) -> CommandPaths:
@@ -592,30 +597,26 @@ class BridgeIntegration:
             self.on_change()
 
     def _schedule_audio_recovery(self) -> None:
-        status = self.runtime.status
-        bridged = (
-            self.state == "running"
-            and self.runtime.running
-            and isinstance(status, dict)
-            and status.get("state") == "bridged"
-        )
-        if not bridged:
-            self._audio_bridge_active = False
-            self._audio_bridge_attempted = False
+        if not self._audio_bridge_is_active():
             self._cancel_audio_recovery_now()
             return
-        if not self._audio_bridge_active:
-            self._audio_bridge_active = True
-            self._audio_bridge_attempted = False
-        if self._audio_bridge_attempted or self._audio_recovery_task is not None:
+        if self._audio_recovery_task is not None:
             return
-        self._audio_bridge_attempted = True
         try:
             self._audio_recovery_task = asyncio.create_task(
                 self._run_audio_recovery()
             )
         except RuntimeError:
-            self._audio_bridge_attempted = False
+            pass
+
+    def _audio_bridge_is_active(self) -> bool:
+        status = self.runtime.status
+        return (
+            self.state == "running"
+            and self.runtime.running
+            and isinstance(status, dict)
+            and status.get("state") == "bridged"
+        )
 
     def _cancel_audio_recovery_now(self) -> None:
         task = self._audio_recovery_task
@@ -632,22 +633,34 @@ class BridgeIntegration:
     async def _run_audio_recovery(self) -> None:
         task = asyncio.current_task()
         try:
-            await self._ensure_pipewire_audio()
-            if self.error is not None and self.error.get("code") == "pipewire_audio_unavailable":
-                self.error = None
+            while self._audio_bridge_is_active():
+                changed = False
+                try:
+                    ready = await self._ensure_pipewire_audio()
+                    if (
+                        ready
+                        and self.error is not None
+                        and self.error.get("code") == "pipewire_audio_unavailable"
+                    ):
+                        self.error = None
+                        changed = True
+                except PluginError as error:
+                    value = PluginError(
+                        "pipewire_audio_unavailable",
+                        "DualSense 音频节点未能自动恢复",
+                        str(error),
+                    ).as_dict()
+                    if self.error != value:
+                        self.error = value
+                        changed = True
+                if changed and self.on_change is not None:
+                    self.on_change()
+                await asyncio.sleep(PIPEWIRE_HEALTH_INTERVAL_SECONDS)
         except asyncio.CancelledError:
             raise
-        except PluginError as error:
-            self.error = PluginError(
-                "pipewire_audio_unavailable",
-                "DualSense 音频节点未能自动恢复",
-                str(error),
-            ).as_dict()
         finally:
             if self._audio_recovery_task is task:
                 self._audio_recovery_task = None
-            if self.on_change is not None:
-                self.on_change()
 
     def snapshot(self, desired_enabled: bool) -> dict[str, Any]:
         hook_configured = False
@@ -766,7 +779,28 @@ class BridgeIntegration:
                 return latest
             await asyncio.sleep(0.2)
 
-    async def _ensure_pipewire_audio(self) -> None:
+    def _alsa_playback_busy(self, alsa_card: int) -> bool:
+        card = self.paths.proc_root / "asound" / f"card{alsa_card}"
+        statuses = sorted(card.glob("pcm*p/sub*/status"))
+        if not statuses:
+            raise PluginError(
+                "alsa_playback_state_missing",
+                "无法确认 DualSense 原始音频端点是否空闲",
+            )
+        for status in statuses:
+            try:
+                value = status.read_text(encoding="ascii").strip()
+            except (OSError, UnicodeError) as error:
+                raise PluginError(
+                    "alsa_playback_state_missing",
+                    "无法读取 DualSense 原始音频端点状态",
+                    str(error),
+                ) from error
+            if value != "closed":
+                return True
+        return False
+
+    async def _ensure_pipewire_audio(self) -> bool:
         state = await self._wait_for_pipewire_audio(PIPEWIRE_SETTLE_SECONDS)
         if state is None:
             raise PluginError(
@@ -774,12 +808,14 @@ class BridgeIntegration:
                 "PipeWire 没有发现 DS5Bridge 虚拟声卡",
             )
         if state.healthy:
-            return
+            return True
         if state.profile_name == "off":
             raise PluginError(
                 "pipewire_profile_missing",
                 "DS5Bridge 虚拟声卡没有可恢复的活动 profile",
             )
+        if self._alsa_playback_busy(state.alsa_card):
+            return False
         await self._user_session_run(
             [
                 str(self.commands.pactl),
@@ -802,6 +838,7 @@ class BridgeIntegration:
                 "pipewire_audio_recovery_failed",
                 "重建 profile 后 PipeWire 音频链接仍不可用",
             )
+        return True
 
     async def _reload_udev(self) -> None:
         await self.runner.run(
@@ -991,8 +1028,6 @@ class BridgeIntegration:
             self._stage(stage, "verify_audio", "核对虚拟声卡与 PipeWire 路由")
             if status.get("state") == "bridged":
                 await self._ensure_pipewire_audio()
-                self._audio_bridge_active = True
-                self._audio_bridge_attempted = True
             self.state = "running"
             self.error = None
             self._notify()
@@ -1081,8 +1116,6 @@ class BridgeIntegration:
 
     def prepare_reload_now(self) -> None:
         self._cancel_audio_recovery_now()
-        self._audio_bridge_active = False
-        self._audio_bridge_attempted = False
         self.runtime.stop_for_reload_now()
 
     async def control(self, method: str, params: dict[str, Any]) -> dict[str, Any]:

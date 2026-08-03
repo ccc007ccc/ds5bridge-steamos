@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import tempfile
 import unittest
@@ -154,6 +155,7 @@ def pipewire_graph(*, healthy: bool) -> list[dict[str, object]]:
             "info": {
                 "props": {
                     "alsa.long_card_name": "DualSense Wireless Controller at usb-ds5bridge-v",
+                    "api.alsa.card": 4,
                     "device.bus-path": "platform-ds5bridge-vhci-hcd.0-usb-0:1:1.0",
                     "device.name": "alsa_card.usb-DualSense-00",
                 },
@@ -237,6 +239,9 @@ def fixture(
     maps = paths.proc_root / "4242/maps"
     maps.parent.mkdir(parents=True)
     maps.write_text(f"7f000000-7f001000 r--p 0 00:00 0 {hook_path}\n", encoding="utf-8")
+    pcm_status = paths.proc_root / "asound/card4/pcm0p/sub0/status"
+    pcm_status.parent.mkdir(parents=True)
+    pcm_status.write_text("closed\n", encoding="ascii")
     commands = CommandPaths(**{
         name: Path(f"/test/{name}") for name in CommandPaths.__dataclass_fields__
     })
@@ -317,6 +322,31 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
                 ],
             )
 
+    async def test_busy_pcm_defers_profile_rebuild_until_the_game_releases_it(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            integration, runner, _, _ = fixture(Path(temporary))
+            pcm_status = integration.paths.proc_root / "asound/card4/pcm0p/sub0/status"
+            pcm_status.write_text("state: RUNNING\nowner_pid: 1234\n", encoding="ascii")
+            runner.pipewire_graphs = [pipewire_graph(healthy=False)]
+
+            with patch("ds5bridge_steamos.integration.PIPEWIRE_SETTLE_SECONDS", 0.0):
+                self.assertFalse(await integration._ensure_pipewire_audio())
+
+            self.assertFalse(any("set-card-profile" in call for call in runner.calls))
+
+            pcm_status.write_text("closed\n", encoding="ascii")
+            runner.pipewire_graphs = [
+                pipewire_graph(healthy=False),
+                pipewire_graph(healthy=True),
+            ]
+            with patch("ds5bridge_steamos.integration.PIPEWIRE_SETTLE_SECONDS", 0.0):
+                self.assertTrue(await integration._ensure_pipewire_audio())
+
+            self.assertEqual(
+                len([call for call in runner.calls if "set-card-profile" in call]),
+                2,
+            )
+
     async def test_new_bridge_session_checks_pipewire_audio(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             integration, runner, _, runtime = fixture(Path(temporary))
@@ -325,12 +355,59 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
             runtime.running = True
             runtime.status = {"state": "bridged", "real_mac": "00:11:22:33:44:55"}
 
-            integration._notify()
-            task = integration._audio_recovery_task
-            self.assertIsNotNone(task)
-            await task
+            with patch(
+                "ds5bridge_steamos.integration.PIPEWIRE_HEALTH_INTERVAL_SECONDS",
+                3600.0,
+            ):
+                integration._notify()
+                task = integration._audio_recovery_task
+                self.assertIsNotNone(task)
+                for _ in range(20):
+                    if any(call[-1] == "/test/pw_dump" for call in runner.calls):
+                        break
+                    await asyncio.sleep(0)
+                runtime.status = {"state": "no_controller"}
+                integration._notify()
+                await asyncio.gather(task, return_exceptions=True)  # type: ignore[arg-type]
 
             self.assertTrue(any(call[-1] == "/test/pw_dump" for call in runner.calls))
+            self.assertIsNone(integration._audio_recovery_task)
+
+    async def test_same_bridge_session_recovers_a_late_audio_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            integration, runner, _, runtime = fixture(Path(temporary))
+            runner.pipewire_graphs = [
+                pipewire_graph(healthy=True),
+                pipewire_graph(healthy=False),
+                pipewire_graph(healthy=True),
+            ]
+            integration.state = "running"
+            runtime.running = True
+            runtime.status = {"state": "bridged", "real_mac": "00:11:22:33:44:55"}
+
+            with (
+                patch(
+                    "ds5bridge_steamos.integration.PIPEWIRE_HEALTH_INTERVAL_SECONDS",
+                    0.001,
+                ),
+                patch("ds5bridge_steamos.integration.PIPEWIRE_SETTLE_SECONDS", 0.0),
+            ):
+                integration._notify()
+                task = integration._audio_recovery_task
+                self.assertIsNotNone(task)
+                for _ in range(100):
+                    profile_calls = [
+                        call for call in runner.calls if "set-card-profile" in call
+                    ]
+                    if len(profile_calls) == 2:
+                        break
+                    await asyncio.sleep(0.001)
+                runtime.status = {"state": "no_controller"}
+                integration._notify()
+                await asyncio.gather(task, return_exceptions=True)  # type: ignore[arg-type]
+
+            self.assertEqual(len(profile_calls), 2)
+            self.assertIsNone(integration._audio_recovery_task)
 
     async def test_enable_and_disable_own_the_whole_runtime_lifecycle(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

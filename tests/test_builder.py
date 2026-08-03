@@ -4,8 +4,14 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
-from ds5bridge_steamos.builder import BUILD_STAGES, LocalBuilder, normalize_image_id
+from ds5bridge_steamos.builder import (
+    BUILD_STAGES,
+    MINIMUM_FREE_BYTES,
+    LocalBuilder,
+    normalize_image_id,
+)
 from ds5bridge_steamos.errors import PluginError
 from ds5bridge_steamos.modules import ModuleStore
 from ds5bridge_steamos.platform import CommandPaths, HostFacts
@@ -239,9 +245,12 @@ class BuilderInspectTests(unittest.IsolatedAsyncioTestCase):
                 SimpleNamespace(),
             )
             task_id = task.begin("build_validate", BUILD_STAGES, "开始")
-            with self.assertRaisesRegex(PluginError, "payload test failure"):
-                await builder.build_and_activate(
-                    self.host(),
-                    task_id,
-                )
+            with (
+                patch(
+                    "ds5bridge_steamos.builder.shutil.disk_usage",
+                    return_value=SimpleNamespace(free=MINIMUM_FREE_BYTES),
+                ),
+                self.assertRaisesRegex(PluginError, "payload test failure"),
+            ):
+                await builder.build_and_activate(self.host(), task_id)
             self.assertEqual(task.snapshot["stage"], "verify_payload")
