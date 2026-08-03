@@ -20,6 +20,8 @@ _REPOSITORY = re.compile(r"^\[(jupiter|holo|core|extra|multilib)-([A-Za-z0-9._-]
 class CommandPaths:
     pacman: Path = Path("/usr/bin/pacman")
     podman: Path = Path("/usr/bin/podman")
+    pactl: Path = Path("/usr/bin/pactl")
+    pw_dump: Path = Path("/usr/bin/pw-dump")
     setpriv: Path = Path("/usr/bin/setpriv")
     modprobe: Path = Path("/usr/bin/modprobe")
     modinfo: Path = Path("/usr/bin/modinfo")

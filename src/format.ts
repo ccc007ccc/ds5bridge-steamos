@@ -29,6 +29,7 @@ const STAGES: Record<string, string> = {
   restart_bluetooth: "重启蓝牙服务",
   start_runtime: "启动 runtime",
   verify_runtime: "核对 runtime 状态",
+  verify_audio: "核对音频路由",
   stop_runtime: "停止 runtime",
   disable_hook: "关闭 BlueZ hook",
   stop_bridge: "停止 DS5Bridge",

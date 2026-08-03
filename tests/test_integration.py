@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from ds5bridge_steamos.errors import PluginError
 from ds5bridge_steamos.integration import (
@@ -17,6 +19,7 @@ from ds5bridge_steamos.integration import (
     WIREPLUMBER_RULE_V1,
     WIREPLUMBER_RULE_V2,
     WIREPLUMBER_RULE_V3,
+    _pipewire_audio_state,
 )
 from ds5bridge_steamos.platform import CommandPaths
 from ds5bridge_steamos.runner import CommandResult
@@ -31,11 +34,13 @@ class FakeRunner:
         maps_path: Path | None = None,
         hook_path: Path | None = None,
         dropin_path: Path | None = None,
+        pipewire_graphs: list[list[dict[str, object]]] | None = None,
     ) -> None:
         self.bluetooth_pid = bluetooth_pid
         self.maps_path = maps_path
         self.hook_path = hook_path
         self.dropin_path = dropin_path
+        self.pipewire_graphs = list(pipewire_graphs or [])
         self.calls: list[list[str]] = []
 
     async def run(
@@ -44,6 +49,13 @@ class FakeRunner:
         **_: object,
     ) -> CommandResult:
         self.calls.append(arguments)
+        if arguments[-1] == "/test/pw_dump":
+            if not self.pipewire_graphs:
+                raise AssertionError("unexpected pw-dump call")
+            graph = self.pipewire_graphs[0]
+            if len(self.pipewire_graphs) > 1:
+                self.pipewire_graphs.pop(0)
+            return CommandResult(json.dumps(graph), "")
         if "show" in arguments and "MainPID" in " ".join(arguments):
             return CommandResult(f"{self.bluetooth_pid}\n", "")
         if "show" in arguments and "Environment" in " ".join(arguments):
@@ -89,19 +101,22 @@ class FakeRuntime:
         self.fail_start = fail_start
         self.fail_stop = fail_stop
         self.events: list[str] = []
+        self.status: dict[str, object] | None = None
 
     async def start(self) -> dict[str, object]:
         self.events.append("start")
         if self.fail_start:
             raise PluginError("runtime_start_failed", "runtime failed")
         self.running = True
-        return {"state": "no_controller"}
+        self.status = {"state": "no_controller"}
+        return self.status
 
     async def stop(self) -> None:
         self.events.append("stop")
         if self.fail_stop:
             raise PluginError("runtime_stop_failed", "runtime stop failed")
         self.running = False
+        self.status = None
 
     async def stop_for_reload(self) -> None:
         self.stop_for_reload_now()
@@ -112,7 +127,8 @@ class FakeRuntime:
 
     async def request(self, _: str) -> dict[str, object]:
         self.events.append("status")
-        return {"state": "no_controller"}
+        self.status = {"state": "no_controller"}
+        return self.status
 
     async def control(self, _: str, __: dict[str, object]) -> dict[str, object]:
         return {}
@@ -128,6 +144,57 @@ class FakeRuntime:
             "error": None,
             "log": [],
         }
+
+
+def pipewire_graph(*, healthy: bool) -> list[dict[str, object]]:
+    graph: list[dict[str, object]] = [
+        {
+            "id": 40,
+            "type": "PipeWire:Interface:Device",
+            "info": {
+                "props": {
+                    "alsa.long_card_name": "DualSense Wireless Controller at usb-ds5bridge-v",
+                    "device.bus-path": "platform-ds5bridge-vhci-hcd.0-usb-0:1:1.0",
+                    "device.name": "alsa_card.usb-DualSense-00",
+                },
+                "params": {
+                    "Profile": [
+                        {
+                            "name": "HiFi (Mic, Speaker, SpeakerHaptic)",
+                        }
+                    ]
+                },
+            },
+        }
+    ]
+    if healthy:
+        graph.extend(
+            [
+                {
+                    "id": 41,
+                    "type": "PipeWire:Interface:Node",
+                    "info": {
+                        "state": "suspended",
+                        "error": None,
+                        "props": {
+                            "device.id": 40,
+                            "media.class": "Audio/Sink/Internal",
+                            "api.alsa.pcm.stream": "playback",
+                        },
+                    },
+                },
+                {
+                    "id": 42,
+                    "type": "PipeWire:Interface:Link",
+                    "info": {
+                        "state": "paused",
+                        "error": None,
+                        "props": {"link.input.node": 41},
+                    },
+                },
+            ]
+        )
+    return graph
 
 
 class FakePayload:
@@ -203,6 +270,68 @@ def fixture(
 
 
 class IntegrationTests(unittest.IsolatedAsyncioTestCase):
+    def test_pipewire_audio_state_requires_the_internal_playback_link(self) -> None:
+        broken = _pipewire_audio_state(pipewire_graph(healthy=False))
+        ready = _pipewire_audio_state(pipewire_graph(healthy=True))
+
+        self.assertIsNotNone(broken)
+        self.assertFalse(broken.healthy)  # type: ignore[union-attr]
+        self.assertIsNotNone(ready)
+        self.assertTrue(ready.healthy)  # type: ignore[union-attr]
+
+    async def test_healthy_pipewire_audio_is_left_untouched(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            integration, runner, _, _ = fixture(Path(temporary))
+            runner.pipewire_graphs = [pipewire_graph(healthy=True)]
+
+            await integration._ensure_pipewire_audio()
+
+            self.assertFalse(
+                any("set-card-profile" in call for call in runner.calls)
+            )
+
+    async def test_broken_pipewire_audio_rebuilds_only_its_current_profile(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            integration, runner, _, _ = fixture(Path(temporary))
+            runner.pipewire_graphs = [
+                pipewire_graph(healthy=False),
+                pipewire_graph(healthy=True),
+            ]
+
+            with patch("ds5bridge_steamos.integration.PIPEWIRE_SETTLE_SECONDS", 0.0):
+                await integration._ensure_pipewire_audio()
+
+            profile_calls = [
+                call
+                for call in runner.calls
+                if "set-card-profile" in call
+            ]
+            self.assertEqual(
+                [call[-2:] for call in profile_calls],
+                [
+                    ["alsa_card.usb-DualSense-00", "off"],
+                    [
+                        "alsa_card.usb-DualSense-00",
+                        "HiFi (Mic, Speaker, SpeakerHaptic)",
+                    ],
+                ],
+            )
+
+    async def test_new_bridge_session_checks_pipewire_audio(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            integration, runner, _, runtime = fixture(Path(temporary))
+            runner.pipewire_graphs = [pipewire_graph(healthy=True)]
+            integration.state = "running"
+            runtime.running = True
+            runtime.status = {"state": "bridged", "real_mac": "00:11:22:33:44:55"}
+
+            integration._notify()
+            task = integration._audio_recovery_task
+            self.assertIsNotNone(task)
+            await task
+
+            self.assertTrue(any(call[-1] == "/test/pw_dump" for call in runner.calls))
+
     async def test_enable_and_disable_own_the_whole_runtime_lifecycle(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             integration, runner, lifecycle, runtime = fixture(Path(temporary))

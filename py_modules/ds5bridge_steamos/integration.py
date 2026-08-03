@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import shutil
 import stat
@@ -30,6 +31,7 @@ ENABLE_STAGES = (
     "restart_bluetooth",
     "start_runtime",
     "verify_runtime",
+    "verify_audio",
 )
 
 DISABLE_STAGES = (
@@ -46,6 +48,9 @@ WIREPLUMBER_MARKER = "# DS5Bridge SteamOS managed WirePlumber rule v4\n"
 WIREPLUMBER_MARKER_V2 = "# DS5Bridge SteamOS managed WirePlumber rule v2\n"
 WIREPLUMBER_MARKER_V3 = "# DS5Bridge SteamOS managed WirePlumber rule v3\n"
 WIREPLUMBER_SCRIPT_MARKER = "-- DS5Bridge SteamOS managed profile policy v2\n"
+PIPEWIRE_DEVICE_MARKER = "usb-ds5bridge-v"
+PIPEWIRE_SETTLE_SECONDS = 2.0
+PIPEWIRE_RECOVERY_SECONDS = 2.0
 
 UDEV_RULE = (
     UDEV_MARKER
@@ -210,6 +215,102 @@ SimpleEventHook {
   end
 }:register ()
 """
+
+
+@dataclass(frozen=True)
+class PipeWireAudioState:
+    card_name: str
+    profile_name: str
+    healthy: bool
+
+
+def _pipewire_audio_state(graph: Any) -> PipeWireAudioState | None:
+    if not isinstance(graph, list):
+        raise PluginError("pipewire_invalid_state", "PipeWire 返回的设备状态无效")
+
+    devices: list[dict[str, Any]] = []
+    for item in graph:
+        if not isinstance(item, dict) or item.get("type") != "PipeWire:Interface:Device":
+            continue
+        info = item.get("info")
+        props = info.get("props") if isinstance(info, dict) else None
+        if not isinstance(props, dict):
+            continue
+        long_name = props.get("alsa.long_card_name")
+        bus_path = props.get("device.bus-path")
+        if (
+            isinstance(long_name, str)
+            and PIPEWIRE_DEVICE_MARKER in long_name
+            and isinstance(bus_path, str)
+            and bus_path.startswith("platform-ds5bridge-vhci-hcd.")
+        ):
+            devices.append(item)
+    if not devices:
+        return None
+    if len(devices) != 1:
+        raise PluginError("pipewire_ambiguous_device", "PipeWire 中存在多个 DS5Bridge 音频设备")
+
+    device = devices[0]
+    device_id = device.get("id")
+    info = device.get("info")
+    props = info.get("props") if isinstance(info, dict) else None
+    params = info.get("params") if isinstance(info, dict) else None
+    if not isinstance(device_id, int) or not isinstance(props, dict) or not isinstance(params, dict):
+        raise PluginError("pipewire_invalid_state", "DS5Bridge 音频设备状态不完整")
+    card_name = props.get("device.name")
+    profiles = params.get("Profile")
+    profile = profiles[0] if isinstance(profiles, list) and len(profiles) == 1 else None
+    profile_name = profile.get("name") if isinstance(profile, dict) else None
+    if (
+        not isinstance(card_name, str)
+        or not card_name.startswith("alsa_card.usb-")
+        or len(card_name) > 256
+        or "\x00" in card_name
+        or not isinstance(profile_name, str)
+        or len(profile_name) > 256
+        or "\x00" in profile_name
+    ):
+        raise PluginError("pipewire_invalid_state", "DS5Bridge 音频 profile 状态无效")
+
+    internal_ids: set[int] = set()
+    for item in graph:
+        if not isinstance(item, dict) or item.get("type") != "PipeWire:Interface:Node":
+            continue
+        node_info = item.get("info")
+        node_props = node_info.get("props") if isinstance(node_info, dict) else None
+        if not isinstance(node_info, dict) or not isinstance(node_props, dict):
+            continue
+        if (
+            node_props.get("device.id") == device_id
+            and node_props.get("media.class") == "Audio/Sink/Internal"
+            and node_props.get("api.alsa.pcm.stream") == "playback"
+            and node_info.get("state") != "error"
+            and node_info.get("error") is None
+            and isinstance(item.get("id"), int)
+        ):
+            internal_ids.add(item["id"])
+
+    linked = False
+    for item in graph:
+        if not isinstance(item, dict) or item.get("type") != "PipeWire:Interface:Link":
+            continue
+        link_info = item.get("info")
+        link_props = link_info.get("props") if isinstance(link_info, dict) else None
+        if (
+            isinstance(link_info, dict)
+            and isinstance(link_props, dict)
+            and link_props.get("link.input.node") in internal_ids
+            and link_info.get("state") != "error"
+            and link_info.get("error") is None
+        ):
+            linked = True
+            break
+
+    return PipeWireAudioState(
+        card_name=card_name,
+        profile_name=profile_name,
+        healthy=profile_name != "off" and bool(internal_ids) and linked,
+    )
 
 
 @dataclass(frozen=True)
@@ -477,14 +578,76 @@ class BridgeIntegration:
         self.state = "disabled"
         self.error: dict[str, Any] | None = None
         self.legacy_detected = False
+        self._audio_recovery_task: asyncio.Task[None] | None = None
+        self._audio_bridge_active = False
+        self._audio_bridge_attempted = False
 
     @property
     def commands(self) -> CommandPaths:
         return self.host.commands
 
     def _notify(self) -> None:
+        self._schedule_audio_recovery()
         if self.on_change is not None:
             self.on_change()
+
+    def _schedule_audio_recovery(self) -> None:
+        status = self.runtime.status
+        bridged = (
+            self.state == "running"
+            and self.runtime.running
+            and isinstance(status, dict)
+            and status.get("state") == "bridged"
+        )
+        if not bridged:
+            self._audio_bridge_active = False
+            self._audio_bridge_attempted = False
+            self._cancel_audio_recovery_now()
+            return
+        if not self._audio_bridge_active:
+            self._audio_bridge_active = True
+            self._audio_bridge_attempted = False
+        if self._audio_bridge_attempted or self._audio_recovery_task is not None:
+            return
+        self._audio_bridge_attempted = True
+        try:
+            self._audio_recovery_task = asyncio.create_task(
+                self._run_audio_recovery()
+            )
+        except RuntimeError:
+            self._audio_bridge_attempted = False
+
+    def _cancel_audio_recovery_now(self) -> None:
+        task = self._audio_recovery_task
+        if task is None:
+            return
+        self._audio_recovery_task = None
+        task.cancel()
+        task.add_done_callback(
+            lambda completed: None
+            if completed.cancelled()
+            else completed.exception()
+        )
+
+    async def _run_audio_recovery(self) -> None:
+        task = asyncio.current_task()
+        try:
+            await self._ensure_pipewire_audio()
+            if self.error is not None and self.error.get("code") == "pipewire_audio_unavailable":
+                self.error = None
+        except asyncio.CancelledError:
+            raise
+        except PluginError as error:
+            self.error = PluginError(
+                "pipewire_audio_unavailable",
+                "DualSense 音频节点未能自动恢复",
+                str(error),
+            ).as_dict()
+        finally:
+            if self._audio_recovery_task is task:
+                self._audio_recovery_task = None
+            if self.on_change is not None:
+                self.on_change()
 
     def snapshot(self, desired_enabled: bool) -> dict[str, Any]:
         hook_configured = False
@@ -531,8 +694,13 @@ class BridgeIntegration:
         )
         return result.stdout.strip()
 
-    async def _wireplumber_systemctl(self, *arguments: str) -> None:
-        await self.runner.run(
+    async def _user_session_run(
+        self,
+        arguments: list[str],
+        *,
+        timeout: float = 30,
+    ) -> str:
+        result = await self.runner.run(
             [
                 str(self.commands.setpriv),
                 "--reuid",
@@ -541,8 +709,6 @@ class BridgeIntegration:
                 str(self.host.build_gid),
                 "--clear-groups",
                 "--",
-                str(self.commands.systemctl),
-                "--user",
                 *arguments,
             ],
             environment={
@@ -553,7 +719,13 @@ class BridgeIntegration:
                 "LANG": "C.UTF-8",
                 "LC_ALL": "C.UTF-8",
             },
-            timeout=30,
+            timeout=timeout,
+        )
+        return result.stdout
+
+    async def _wireplumber_systemctl(self, *arguments: str) -> None:
+        await self._user_session_run(
+            [str(self.commands.systemctl), "--user", *arguments]
         )
 
     async def _restart_wireplumber(self) -> None:
@@ -564,6 +736,72 @@ class BridgeIntegration:
         await self._wireplumber_systemctl(
             "is-active", "--quiet", "wireplumber.service"
         )
+
+    async def _pipewire_audio_state(self) -> PipeWireAudioState | None:
+        value = await self._user_session_run(
+            [str(self.commands.pw_dump)],
+            timeout=10,
+        )
+        try:
+            graph = json.loads(value)
+        except (UnicodeError, json.JSONDecodeError) as error:
+            raise PluginError(
+                "pipewire_invalid_state",
+                "无法解析 PipeWire 设备状态",
+                str(error),
+            ) from error
+        return _pipewire_audio_state(graph)
+
+    async def _wait_for_pipewire_audio(
+        self,
+        seconds: float,
+    ) -> PipeWireAudioState | None:
+        deadline = asyncio.get_running_loop().time() + seconds
+        latest: PipeWireAudioState | None = None
+        while True:
+            latest = await self._pipewire_audio_state()
+            if latest is not None and latest.healthy:
+                return latest
+            if asyncio.get_running_loop().time() >= deadline:
+                return latest
+            await asyncio.sleep(0.2)
+
+    async def _ensure_pipewire_audio(self) -> None:
+        state = await self._wait_for_pipewire_audio(PIPEWIRE_SETTLE_SECONDS)
+        if state is None:
+            raise PluginError(
+                "pipewire_audio_missing",
+                "PipeWire 没有发现 DS5Bridge 虚拟声卡",
+            )
+        if state.healthy:
+            return
+        if state.profile_name == "off":
+            raise PluginError(
+                "pipewire_profile_missing",
+                "DS5Bridge 虚拟声卡没有可恢复的活动 profile",
+            )
+        await self._user_session_run(
+            [
+                str(self.commands.pactl),
+                "set-card-profile",
+                state.card_name,
+                "off",
+            ]
+        )
+        await self._user_session_run(
+            [
+                str(self.commands.pactl),
+                "set-card-profile",
+                state.card_name,
+                state.profile_name,
+            ]
+        )
+        recovered = await self._wait_for_pipewire_audio(PIPEWIRE_RECOVERY_SECONDS)
+        if recovered is None or not recovered.healthy:
+            raise PluginError(
+                "pipewire_audio_recovery_failed",
+                "重建 profile 后 PipeWire 音频链接仍不可用",
+            )
 
     async def _reload_udev(self) -> None:
         await self.runner.run(
@@ -749,7 +987,12 @@ class BridgeIntegration:
             self._stage(stage, "start_runtime", "启动 DS5Bridge runtime")
             await self.runtime.start()
             self._stage(stage, "verify_runtime", "核对 runtime 控制接口")
-            await self.runtime.request("status")
+            status = await self.runtime.request("status")
+            self._stage(stage, "verify_audio", "核对虚拟声卡与 PipeWire 路由")
+            if status.get("state") == "bridged":
+                await self._ensure_pipewire_audio()
+                self._audio_bridge_active = True
+                self._audio_bridge_attempted = True
             self.state = "running"
             self.error = None
             self._notify()
@@ -837,6 +1080,9 @@ class BridgeIntegration:
         self.prepare_reload_now()
 
     def prepare_reload_now(self) -> None:
+        self._cancel_audio_recovery_now()
+        self._audio_bridge_active = False
+        self._audio_bridge_attempted = False
         self.runtime.stop_for_reload_now()
 
     async def control(self, method: str, params: dict[str, Any]) -> dict[str, Any]:

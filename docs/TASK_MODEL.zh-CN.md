@@ -26,7 +26,7 @@ pause_runtime
 
 ```text
 migrate_legacy → load_modules → install_policies → enable_hook
-→ restart_bluetooth → start_runtime → verify_runtime
+→ restart_bluetooth → start_runtime → verify_runtime → verify_audio
 ```
 
 总停止：
