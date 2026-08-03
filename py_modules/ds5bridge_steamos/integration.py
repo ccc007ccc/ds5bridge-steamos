@@ -42,7 +42,9 @@ DISABLE_STAGES = (
 OWNER = {"schema": 1, "product": "ds5bridge-steamos"}
 HOOK_MARKER = "# DS5Bridge SteamOS managed hook v1\n"
 UDEV_MARKER = "# DS5Bridge SteamOS managed audio rule v1\n"
-WIREPLUMBER_MARKER = "# DS5Bridge SteamOS managed WirePlumber rule v2\n"
+WIREPLUMBER_MARKER = "# DS5Bridge SteamOS managed WirePlumber rule v4\n"
+WIREPLUMBER_MARKER_V2 = "# DS5Bridge SteamOS managed WirePlumber rule v2\n"
+WIREPLUMBER_MARKER_V3 = "# DS5Bridge SteamOS managed WirePlumber rule v3\n"
 WIREPLUMBER_SCRIPT_MARKER = "-- DS5Bridge SteamOS managed profile policy v2\n"
 
 UDEV_RULE = (
@@ -71,7 +73,7 @@ WIREPLUMBER_RULE_V1 = "# DS5Bridge SteamOS managed WirePlumber rule v1\n" + """m
 ]
 """
 
-WIREPLUMBER_RULE = WIREPLUMBER_MARKER + """wireplumber.components = [
+_WIREPLUMBER_COMPONENTS = """wireplumber.components = [
   {
     name = ds5bridge-profile.lua
     type = script/lua
@@ -84,7 +86,9 @@ wireplumber.profiles = {
     hooks.device.profile.ds5bridge = required
   }
 }
+"""
 
+_WIREPLUMBER_IDENTITY_OVERRIDE = """
 monitor.alsa.rules = [
   {
     matches = [
@@ -98,12 +102,26 @@ monitor.alsa.rules = [
     actions = {
       update-props = {
         device.bus = "ds5bridge-route"
-        sysfs.path = ""
+        sysfs.path = "@DS5BRIDGE_ROUTE_SYSFS_PATH@"
       }
     }
   }
 ]
 """
+
+WIREPLUMBER_RULE = WIREPLUMBER_MARKER + _WIREPLUMBER_COMPONENTS
+WIREPLUMBER_RULE_V2 = (
+    WIREPLUMBER_MARKER_V2
+    + _WIREPLUMBER_COMPONENTS
+    + _WIREPLUMBER_IDENTITY_OVERRIDE.replace("@DS5BRIDGE_ROUTE_SYSFS_PATH@", "")
+)
+WIREPLUMBER_RULE_V3 = (
+    WIREPLUMBER_MARKER_V3
+    + _WIREPLUMBER_COMPONENTS
+    + _WIREPLUMBER_IDENTITY_OVERRIDE.replace(
+        "@DS5BRIDGE_ROUTE_SYSFS_PATH@", "/devices/virtual/ds5bridge-route"
+    )
+)
 
 WIREPLUMBER_PROFILE_SCRIPT_V1 = "-- DS5Bridge SteamOS managed profile policy v1\n" + """cutils = require ("common-utils")
 log = Log.open_topic ("s-ds5bridge")
@@ -649,7 +667,7 @@ class BridgeIntegration:
         wireplumber_changed |= _write_exact(
             self.paths.wireplumber_rule,
             WIREPLUMBER_RULE,
-            previous=(WIREPLUMBER_RULE_V1,),
+            previous=(WIREPLUMBER_RULE_V3, WIREPLUMBER_RULE_V2, WIREPLUMBER_RULE_V1),
         )
         if self.paths.legacy_wireplumber_script.exists():
             wireplumber_changed |= _remove_exact(
@@ -831,7 +849,12 @@ class BridgeIntegration:
         if self.paths.wireplumber_rule.exists():
             wireplumber_changed |= _remove_exact(
                 self.paths.wireplumber_rule,
-                (WIREPLUMBER_RULE, WIREPLUMBER_RULE_V1),
+                (
+                    WIREPLUMBER_RULE,
+                    WIREPLUMBER_RULE_V3,
+                    WIREPLUMBER_RULE_V2,
+                    WIREPLUMBER_RULE_V1,
+                ),
             )
         if self.paths.wireplumber_script.exists():
             wireplumber_changed |= _remove_exact(

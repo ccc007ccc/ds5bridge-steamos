@@ -15,6 +15,8 @@ from ds5bridge_steamos.integration import (
     WIREPLUMBER_PROFILE_SCRIPT_V1,
     WIREPLUMBER_RULE,
     WIREPLUMBER_RULE_V1,
+    WIREPLUMBER_RULE_V2,
+    WIREPLUMBER_RULE_V3,
 )
 from ds5bridge_steamos.platform import CommandPaths
 from ds5bridge_steamos.runner import CommandResult
@@ -213,6 +215,9 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(integration.paths.systemd_dropin.is_file())
             self.assertEqual(integration.paths.udev_rule.read_text(), UDEV_RULE)
             self.assertEqual(integration.paths.wireplumber_rule.read_text(), WIREPLUMBER_RULE)
+            self.assertNotIn("monitor.alsa.rules", WIREPLUMBER_RULE)
+            self.assertNotIn("device.bus", WIREPLUMBER_RULE)
+            self.assertNotIn("sysfs.path", WIREPLUMBER_RULE)
             self.assertEqual(
                 integration.paths.wireplumber_script.read_text(),
                 WIREPLUMBER_PROFILE_SCRIPT,
@@ -241,6 +246,26 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
                 integration.paths.wireplumber_script.read_text(),
                 WIREPLUMBER_PROFILE_SCRIPT,
             )
+
+    async def test_enable_reverts_the_experimental_wireplumber_v3_rule(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            integration, _, _, _ = fixture(Path(temporary))
+            integration.paths.wireplumber_rule.parent.mkdir(parents=True)
+            integration.paths.wireplumber_rule.write_text(WIREPLUMBER_RULE_V3)
+
+            await integration.enable()
+
+            self.assertEqual(integration.paths.wireplumber_rule.read_text(), WIREPLUMBER_RULE)
+
+    async def test_enable_upgrades_the_owned_wireplumber_v2_rule(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            integration, _, _, _ = fixture(Path(temporary))
+            integration.paths.wireplumber_rule.parent.mkdir(parents=True)
+            integration.paths.wireplumber_rule.write_text(WIREPLUMBER_RULE_V2)
+
+            await integration.enable()
+
+            self.assertEqual(integration.paths.wireplumber_rule.read_text(), WIREPLUMBER_RULE)
 
     async def test_enable_moves_the_profile_script_out_of_the_config_tree(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
