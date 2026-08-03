@@ -11,6 +11,7 @@ import {
 } from "@decky/ui";
 import { FaGithub, FaInfoCircle, FaListAlt, FaMicrochip, FaTrash, FaVolumeUp } from "react-icons/fa";
 
+import packageManifest from "../package.json";
 import { moduleStateLabel, shortRevision } from "./format";
 import { ActionContent, confirmDelete, primaryAction } from "./moduleActions";
 import { TaskLog, TaskSummary } from "./taskView";
@@ -23,7 +24,7 @@ export const FULL_PAGE_AUDIO_ROUTE = `${FULL_PAGE_ROUTE}/audio`;
 export const FULL_PAGE_MODULE_ROUTE = `${FULL_PAGE_ROUTE}/modules`;
 const FULL_PAGE_TASK_ROUTE = `${FULL_PAGE_ROUTE}/tasks`;
 const FULL_PAGE_ABOUT_ROUTE = `${FULL_PAGE_ROUTE}/about`;
-const PLUGIN_VERSION = "0.2.13";
+const PLUGIN_VERSION = packageManifest.version;
 const SOURCE_REPOSITORIES = [
   ["SteamOS 插件", "https://github.com/ccc007ccc/ds5bridge-steamos"],
   ["Runtime", "https://github.com/ccc007ccc/ds5bridge-runtime"],
@@ -135,12 +136,14 @@ function TaskPage({ snapshot }: { snapshot: Snapshot }) {
 
 function AboutPage({ snapshot }: { snapshot: Snapshot }) {
   const valueStyle = { color: "var(--gpSystemLightestGrey)", fontFamily: "monospace" };
+  const moduleRevision = snapshot.module.source_revision ?? snapshot.module.desired_source_revision;
   return (
     <DialogBody>
       <DialogControlsSection>
         <DialogControlsSectionHeader>版本</DialogControlsSectionHeader>
         <Field label="SteamOS 插件"><span style={valueStyle}>{PLUGIN_VERSION}</span></Field>
         <Field label="Runtime"><span style={valueStyle}>{snapshot.integration.runtime.version ?? "未运行"}</span></Field>
+        <Field label="内核模块源码"><span style={valueStyle}>{shortRevision(moduleRevision)}</span></Field>
       </DialogControlsSection>
       <DialogControlsSection>
         <DialogControlsSectionHeader>源代码</DialogControlsSectionHeader>

@@ -8,7 +8,11 @@ from typing import Any
 import decky
 
 from ds5bridge_steamos import ModuleManager, PluginError
-from ds5bridge_steamos.deferred_uninstall import arm_cleanup_watch, recover_cleanup
+from ds5bridge_steamos.deferred_uninstall import (
+    arm_cleanup_watch,
+    recover_cleanup,
+    register_generation,
+)
 
 
 class Plugin:
@@ -88,6 +92,8 @@ class Plugin:
         settings_dir = Path(decky.DECKY_PLUGIN_SETTINGS_DIR)
         cleanup_error: PluginError | None = None
         try:
+            generation = register_generation(runtime_dir)
+            decky.logger.info("Registered DS5Bridge plugin generation %s", generation[:12])
             recovered = await recover_cleanup(
                 runtime_dir,
                 settings_dir,
@@ -100,24 +106,6 @@ class Plugin:
         else:
             if recovered:
                 decky.logger.info("Finished interrupted DS5Bridge uninstall before startup")
-        if cleanup_error is None:
-            try:
-                self.cleanup_watch_token, self.cleanup_watch_pid = arm_cleanup_watch(
-                    Path(decky.DECKY_PLUGIN_DIR),
-                    runtime_dir,
-                    settings_dir,
-                    decky.DECKY_USER,
-                    decky.DECKY_USER_HOME,
-                )
-            except PluginError as error:
-                cleanup_error = error
-                decky.logger.error("Could not arm DS5Bridge uninstall cleanup: %s", error)
-            else:
-                decky.logger.info(
-                    "Armed DS5Bridge uninstall cleanup %s (pid %s)",
-                    self.cleanup_watch_token[:12],
-                    self.cleanup_watch_pid,
-                )
         self.manager = ModuleManager(
             Path(decky.DECKY_PLUGIN_DIR),
             runtime_dir,
@@ -165,6 +153,15 @@ class Plugin:
             self.manager.prepare_reload_now()
 
     async def _uninstall(self) -> None:
+        runtime_dir = Path(decky.DECKY_PLUGIN_RUNTIME_DIR)
+        settings_dir = Path(decky.DECKY_PLUGIN_SETTINGS_DIR)
+        self.cleanup_watch_token, self.cleanup_watch_pid = arm_cleanup_watch(
+            Path(decky.DECKY_PLUGIN_DIR),
+            runtime_dir,
+            settings_dir,
+            decky.DECKY_USER,
+            decky.DECKY_USER_HOME,
+        )
         decky.logger.info(
             "DS5Bridge uninstall cleanup is armed in watcher %s",
             self.cleanup_watch_pid,

@@ -37,6 +37,7 @@ LOG_FILE = "pending-uninstall.log"
 LOCK_FILE = "pending-uninstall.lock"
 DEFAULT_DELAY_SECONDS = 0
 WATCH_GRACE_SECONDS = 3
+UNINSTALL_INTENT = "decky_uninstall"
 
 
 class CleanupLog:
@@ -147,7 +148,8 @@ def schedule_cleanup(
     pending = _stage_runtime(plugin_dir, runtime_dir)
     token = uuid.uuid4().hex
     marker = {
-        "schema": 2,
+        "schema": 3,
+        "intent": UNINSTALL_INTENT,
         "token": token,
         "created_at": time.time(),
         "staged_plugin": f"{PENDING_DIRECTORY}/plugin",
@@ -177,6 +179,32 @@ def schedule_cleanup(
         arguments.extend(("--settings-dir", str(settings_dir)))
     pid = _spawn_worker(arguments, pending / "py_modules", runtime_dir / LOG_FILE)
     return token, pid
+
+
+def register_generation(
+    runtime_dir: Path,
+    *,
+    parent_pid: int | None = None,
+) -> str:
+    """Invalidate cleanup watchers from an older plugin process."""
+
+    ensure_directory(runtime_dir)
+    parent_pid = os.getpid() if parent_pid is None else parent_pid
+    parent_start_ticks = _proc_start_ticks(parent_pid)
+    if parent_start_ticks is None:
+        raise PluginError("uninstall_stage_failed", "无法记录 Decky 插件进程身份")
+    token = uuid.uuid4().hex
+    atomic_write_json(
+        runtime_dir / GENERATION_FILE,
+        {
+            "schema": 1,
+            "token": token,
+            "parent_pid": parent_pid,
+            "parent_start_ticks": parent_start_ticks,
+            "created_at": time.time(),
+        },
+    )
+    return token
 
 
 def arm_cleanup_watch(
@@ -278,12 +306,8 @@ def discard_orphan_staging(runtime_dir: Path) -> bool:
 
 
 def _marker_matches(runtime_dir: Path, token: str) -> bool:
-    marker = read_json(runtime_dir / MARKER_FILE, default=None)
-    return bool(
-        isinstance(marker, dict)
-        and marker.get("schema") in (1, 2)
-        and marker.get("token") == token
-    )
+    details = _marker_details(runtime_dir)
+    return details is not None and details[0] == token
 
 
 def _marker_details(runtime_dir: Path) -> tuple[str, Path] | None:
@@ -294,7 +318,7 @@ def _marker_details(runtime_dir: Path) -> tuple[str, Path] | None:
     token = marker.get("token") if isinstance(marker, dict) else None
     if (
         not isinstance(marker, dict)
-        or schema not in (1, 2)
+        or schema not in (1, 2, 3)
         or not isinstance(token, str)
         or len(token) != 32
         or any(character not in "0123456789abcdef" for character in token)
@@ -303,6 +327,8 @@ def _marker_details(runtime_dir: Path) -> tuple[str, Path] | None:
     if schema == 1:
         relative = Path(PENDING_DIRECTORY) / "plugin"
     else:
+        if schema == 3 and marker.get("intent") != UNINSTALL_INTENT:
+            raise PluginError("invalid_uninstall_state", "卸载清理意图无效")
         staged = marker.get("staged_plugin")
         if not isinstance(staged, str):
             raise PluginError("invalid_uninstall_state", "卸载清理 payload 状态无效")
@@ -323,6 +349,7 @@ def _marker_details(runtime_dir: Path) -> tuple[str, Path] | None:
 
 def _acquire_cleanup_lock(runtime_dir: Path) -> int:
     ensure_directory(runtime_dir)
+    runtime_metadata = runtime_dir.lstat()
     descriptor = os.open(
         runtime_dir / LOCK_FILE,
         os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW,
@@ -330,9 +357,10 @@ def _acquire_cleanup_lock(runtime_dir: Path) -> int:
     )
     try:
         metadata = os.fstat(descriptor)
+        trusted_owner_uids = {os.geteuid(), runtime_metadata.st_uid}
         if (
             not stat.S_ISREG(metadata.st_mode)
-            or metadata.st_uid != os.geteuid()
+            or metadata.st_uid not in trusted_owner_uids
             or metadata.st_mode & 0o077
         ):
             raise PluginError("invalid_uninstall_state", "卸载清理锁归属或权限无效")
@@ -353,6 +381,16 @@ def _discard_watch(runtime_dir: Path, watch_root: Path) -> None:
     remove_owned_tree(runtime_dir, watch_root)
 
 
+def _cancel_watch_if_unclaimed(runtime_dir: Path, watch_root: Path) -> None:
+    lock = _acquire_cleanup_lock(runtime_dir)
+    try:
+        if _marker_details(runtime_dir) is None:
+            _discard_watch(runtime_dir, watch_root)
+    finally:
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        os.close(lock)
+
+
 def _claim_watched_cleanup(
     runtime_dir: Path,
     watch_root: Path,
@@ -366,7 +404,8 @@ def _claim_watched_cleanup(
         atomic_write_json(
             runtime_dir / MARKER_FILE,
             {
-                "schema": 2,
+                "schema": 3,
+                "intent": UNINSTALL_INTENT,
                 "token": token,
                 "created_at": time.time(),
                 "staged_plugin": relative.as_posix(),
@@ -402,7 +441,7 @@ async def watch_for_uninstall(
     if not isinstance(current_token, str):
         raise PluginError("invalid_uninstall_state", "插件代次标识无效")
     if current_token != watch_token:
-        _discard_watch(runtime_dir, watch_root)
+        _cancel_watch_if_unclaimed(runtime_dir, watch_root)
         return False
     cleanup_token = _claim_watched_cleanup(runtime_dir, watch_root)
     if cleanup_token is None:
@@ -548,6 +587,32 @@ async def recover_cleanup(
     decky_user: str,
     decky_user_home: str,
 ) -> bool:
+    marker = read_json(runtime_dir / MARKER_FILE, default=None)
+    if isinstance(marker, dict) and marker.get("schema") == 2:
+        staged = marker.get("staged_plugin")
+        if isinstance(staged, str):
+            relative = Path(staged)
+            parts = relative.parts
+            legacy_watch = bool(
+                len(parts) == 3
+                and parts[0] == WATCH_DIRECTORY
+                and len(parts[1]) == 32
+                and all(character in "0123456789abcdef" for character in parts[1])
+                and parts[2] == "plugin"
+            )
+            if legacy_watch:
+                lock = _acquire_cleanup_lock(runtime_dir)
+                try:
+                    current = read_json(runtime_dir / MARKER_FILE, default=None)
+                    if current == marker:
+                        (runtime_dir / MARKER_FILE).unlink()
+                        watch_root = runtime_dir / WATCH_DIRECTORY / parts[1]
+                        _discard_watch(runtime_dir, watch_root)
+                finally:
+                    fcntl.flock(lock, fcntl.LOCK_UN)
+                    os.close(lock)
+                discard_orphan_staging(runtime_dir)
+                return False
     marker = _marker_details(runtime_dir)
     if marker is None:
         discard_orphan_staging(runtime_dir)

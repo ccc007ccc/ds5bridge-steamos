@@ -127,12 +127,37 @@ class ModuleManager:
                 self.desired_enabled = True
                 self._save_preferences()
             if self.desired_enabled:
-                try:
-                    await self.integration.enable()
-                except PluginError as error:
-                    self.desired_enabled = False
-                    self._save_preferences()
-                    self.startup_error = error
+                active = self.store.active()
+                available = (
+                    active is not None
+                    and active[1].get("kernel_release") == self.host.kernel_release
+                )
+                if available:
+                    try:
+                        await self.integration.enable()
+                    except PluginError as error:
+                        if error.code == "module_missing":
+                            # The bundle disappeared after the preflight.  It
+                            # is still recoverable by rebuilding, so restore a
+                            # clean native Bluetooth state without discarding
+                            # the user's request to enable DS5Bridge.
+                            try:
+                                await self.integration.disable()
+                            except PluginError as cleanup_error:
+                                self.startup_error = cleanup_error
+                        else:
+                            self.desired_enabled = False
+                            self._save_preferences()
+                            self.startup_error = error
+                else:
+                    # Missing or old-kernel bundles are normal after a module
+                    # deletion or SteamOS kernel update.  Keep the enable
+                    # intent and wait for the local build action; do not turn
+                    # an installable module state into a global backend error.
+                    try:
+                        await self.integration.disable()
+                    except PluginError as error:
+                        self.startup_error = error
             else:
                 try:
                     await self.integration.disable()

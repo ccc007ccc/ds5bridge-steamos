@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from ds5bridge_steamos.errors import PluginError
 from ds5bridge_steamos.manager import ModuleManager
@@ -16,6 +16,7 @@ def fake_host() -> SimpleNamespace:
         kernel_release="test-kernel",
         kernel_package="linux-test",
         kernel_version="1-1",
+        commands=SimpleNamespace(),
     )
 
 
@@ -37,6 +38,9 @@ class FakeLifecycle:
 
     async def unload_managed(self) -> None:
         self.events.append("unload")
+
+    async def recover_activation(self) -> None:
+        return
 
     def delete_bundles(self) -> None:
         self.events.append("delete_bundles")
@@ -108,6 +112,83 @@ class FakeIntegration:
 
 
 class ManagerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_startup_module_missing_preserves_enable_intent_and_allows_build(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            plugin = root / "plugin"
+            runtime = root / "runtime"
+            settings = root / "settings"
+            settings.mkdir()
+            (settings / "integration.json").write_text(
+                '{"schema":1,"desired_enabled":true}',
+                encoding="utf-8",
+            )
+            events: list[str] = []
+            host = fake_host()
+            payload = SimpleNamespace(pin={"source": {"revision": "a" * 40}})
+            runtime_payload = SimpleNamespace()
+            lifecycle = FakeLifecycle(events)
+            builder = FakeBuilder(events)
+            integration = FakeIntegration(events)
+            enable = integration.enable
+            integration.enable = AsyncMock(  # type: ignore[method-assign]
+                side_effect=PluginError(
+                    "module_missing",
+                    "当前 SteamOS 内核没有可用模块",
+                )
+            )
+            manager = ModuleManager(
+                plugin,
+                runtime,
+                "deck",
+                "/home/deck",
+                settings_dir=settings,
+            )
+            with (
+                patch(
+                    "ds5bridge_steamos.manager.probe_host",
+                    return_value=host,
+                ),
+                patch(
+                    "ds5bridge_steamos.manager.KernelPayload.load",
+                    return_value=payload,
+                ),
+                patch(
+                    "ds5bridge_steamos.manager.RuntimePayload.load",
+                    return_value=runtime_payload,
+                ),
+                patch(
+                    "ds5bridge_steamos.manager.ModuleLifecycle",
+                    return_value=lifecycle,
+                ),
+                patch(
+                    "ds5bridge_steamos.manager.LocalBuilder",
+                    return_value=builder,
+                ),
+                patch(
+                    "ds5bridge_steamos.manager.BridgeIntegration",
+                    return_value=integration,
+                ),
+            ):
+                await manager.initialize()
+
+            current = manager.snapshot()
+            self.assertTrue(manager.desired_enabled)
+            self.assertIsNone(manager.startup_error)
+            self.assertIsNone(current["error"])
+            self.assertEqual(current["module"]["state"], "missing")
+            self.assertIsNone(current["integration"]["error"])
+            integration.enable.assert_not_awaited()  # type: ignore[attr-defined]
+
+            integration.enable = enable  # type: ignore[method-assign]
+            manager.start_build()
+            background = manager.background
+            self.assertIsNotNone(background)
+            await background
+
+            self.assertEqual(events, ["disable", "build", "enable"])
+            self.assertEqual(manager.task.snapshot["status"], "succeeded")
+
     async def test_snapshot_only_requests_rebuild_for_a_new_source_revision(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

@@ -4,6 +4,7 @@
     "target": "ES2021",
     "jsx": "react-jsx",
     "moduleResolution": "bundler",
+    "resolveJsonModule": true,
     "noEmit": true,
     "strict": true,
     "noImplicitReturns": true,

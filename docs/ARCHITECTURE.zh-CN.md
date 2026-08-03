@@ -107,8 +107,8 @@ DECKY_PLUGIN_RUNTIME_DIR/
   task.json                   可恢复任务快照
   modules/                    已验证模块 bundle
   cache/builder/              SteamOS 工具链下载缓存
-  active-generation.json      当前插件进程代次
-  uninstall-watch/            可独立完成卸载的临时快照
+  active-generation.json      当前插件进程代次；仅用于区分更新与真实卸载
+  uninstall-watch/            Loader 请求卸载后创建的临时清理快照
 
 /run/ds5bridge-steamos/       hook、runtime 执行快照与当前会话；重启即失效
 /var/lib/ds5bridge-steamos/   root 私有 runtime 设置
@@ -121,20 +121,21 @@ Decky 创建的 data/settings 根目录会保留原有 UID 与权限，只清空
 
 ## Decky 生命周期
 
-- `_main`：先接管并完成任何中断的卸载事务，再为当前插件进程生成代次令牌并启动
-  一个约 1 MiB 的独立清理监视器，之后才恢复任务；若持久总开关为开，恢复完整
-  运行事务。卸载残留无法安全清理时保持禁用，不重新安装 hook。
+- `_main`：先登记当前插件进程代次，用它取消旧版本在 Loader 更新期间安排的卸载，
+  再接管明确开始且中断的卸载事务，最后恢复任务；若持久总开关为开，恢复完整运行
+  事务。普通 Decky 重载或 SteamOS 重启不会创建清理监视器，也不会被推断为卸载。
+  v0.2.15 留下的旧式“父进程退出即卸载”状态只清除快照，不继续删除模块。
 - `_unload`：在 Loader 的短时限内只向有收据的 runtime 发出退出信号；hook、BlueZ
   和模块保持原状，避免普通更新被完整停机事务拖死。若进程尚未退出则保留收据，
   新实例核对 PID、启动时刻和实际可执行文件哈希后继续接管。runtime 从 `/run` 的
   内容寻址快照执行，因此 Loader 在调用 `_unload` 前原地解压插件也不会被 ELF
   `ETXTBSY` 阻塞。
-- 新 `_main`：立即写入新代次；旧监视器据此确认这是更新/重载，只删除自己的临时
+- 新 `_main`：立即写入新代次；由 `_uninstall` 创建的旧监视器据此确认这是更新，只删除自己的临时
   快照，不触碰模块、builder、hook 或设置。总开关为开时新实例幂等接管完整运行
   事务；总开关为关时执行一次完整停止。
-- Decky 删除插件时，即使 `_uninstall` 没有获得执行机会、Loader 在 5 秒后强制
-  终止插件，预先启动的监视器仍能观察父进程退出。等待短暂的新代次窗口后若没有
-  替代实例，它会先停止 runtime、恢复并核对原生 BlueZ，再分别删除模块 bundle、
+- `_uninstall`：只有 Loader 明确进入卸载流程时才保存约 1 MiB 的独立清理快照并
+  启动监视器。等待短暂的新代次窗口后若没有替代实例，它会先停止 runtime、恢复并
+  核对原生 BlueZ，再分别删除模块 bundle、
   builder 镜像/下载缓存、runtime 状态和受管系统规则。单步失败不会跳过后续恢复
   步骤，并保留收据和日志供重新安装后的 `_main` 接管。
 

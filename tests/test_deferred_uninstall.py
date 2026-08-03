@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import fcntl
 import json
 import os
 import shutil
@@ -16,10 +17,12 @@ from ds5bridge_steamos.deferred_uninstall import (
     MARKER_FILE,
     PENDING_DIRECTORY,
     WATCH_DIRECTORY,
+    _acquire_cleanup_lock,
     arm_cleanup_watch,
     discard_orphan_staging,
     execute_cleanup,
     recover_cleanup,
+    register_generation,
     schedule_cleanup,
     watch_for_uninstall,
 )
@@ -86,6 +89,9 @@ class DeferredUninstallTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue((runtime / MARKER_FILE).is_file())
             self.assertTrue(staged_plugin.is_dir())
             self.assertEqual(len(token), 32)
+            marker = json.loads((runtime / MARKER_FILE).read_text())
+            self.assertEqual(marker["schema"], 3)
+            self.assertEqual(marker["intent"], "decky_uninstall")
 
     async def test_startup_removes_orphaned_staging_without_a_marker(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -171,6 +177,22 @@ class DeferredUninstallTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("--watch", spawn.call_args.args[1])
             self.assertNotIn("setsid", spawn.call_args.kwargs)
 
+    async def test_plugin_start_registers_a_new_generation_without_a_worker(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            runtime = Path(temporary) / "runtime"
+            with patch(
+                "ds5bridge_steamos.deferred_uninstall._proc_start_ticks",
+                return_value=1234,
+            ):
+                token = register_generation(runtime, parent_pid=5678)
+
+            generation = json.loads((runtime / GENERATION_FILE).read_text())
+            self.assertEqual(generation["schema"], 1)
+            self.assertEqual(generation["token"], token)
+            self.assertEqual(generation["parent_pid"], 5678)
+            self.assertEqual(generation["parent_start_ticks"], 1234)
+            self.assertFalse((runtime / WATCH_DIRECTORY).exists())
+
     async def test_new_plugin_generation_cancels_old_cleanup_watch(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -208,6 +230,54 @@ class DeferredUninstallTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(watch_root.exists())
             self.assertFalse((runtime / MARKER_FILE).exists())
 
+    async def test_new_generation_preserves_an_already_claimed_cleanup(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            plugin = create_plugin_fixture(root)
+            runtime = root / "runtime"
+            token, _ = arm_cleanup_watch(
+                plugin,
+                runtime,
+                None,
+                "deck",
+                "/home/deck",
+                parent_pid=os.getpid(),
+                launch=False,
+            )
+            watch_root = runtime / WATCH_DIRECTORY / token
+            marker = {
+                "schema": 3,
+                "intent": "decky_uninstall",
+                "token": "e" * 32,
+                "created_at": 1,
+                "staged_plugin": f"{WATCH_DIRECTORY}/{token}/plugin",
+            }
+            (runtime / MARKER_FILE).write_text(json.dumps(marker), encoding="utf-8")
+            (runtime / GENERATION_FILE).write_text(
+                json.dumps({"schema": 1, "token": "f" * 32}),
+                encoding="utf-8",
+            )
+
+            cleaned = await watch_for_uninstall(
+                runtime,
+                watch_root / "plugin",
+                watch_root,
+                None,
+                "deck",
+                "/home/deck",
+                token,
+                999999,
+                1,
+                0,
+            )
+
+            self.assertFalse(cleaned)
+            self.assertTrue(watch_root.is_dir())
+            self.assertEqual(
+                json.loads((runtime / MARKER_FILE).read_text()),
+                marker,
+            )
+
     async def test_current_generation_claims_cleanup_after_parent_exit(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -242,12 +312,59 @@ class DeferredUninstallTests(unittest.IsolatedAsyncioTestCase):
 
             marker = json.loads((runtime / MARKER_FILE).read_text())
             self.assertTrue(cleaned)
-            self.assertEqual(marker["schema"], 2)
+            self.assertEqual(marker["schema"], 3)
+            self.assertEqual(marker["intent"], "decky_uninstall")
             self.assertEqual(
                 marker["staged_plugin"],
                 f"{WATCH_DIRECTORY}/{token}/plugin",
             )
             cleanup.assert_awaited_once()
+
+    async def test_startup_discards_a_legacy_reboot_watch_without_cleanup(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            runtime = Path(temporary) / "runtime"
+            watch_token = "a" * 32
+            watch_root = runtime / WATCH_DIRECTORY / watch_token
+            (watch_root / "plugin").mkdir(parents=True)
+            (runtime / MARKER_FILE).write_text(
+                json.dumps(
+                    {
+                        "schema": 2,
+                        "token": "b" * 32,
+                        "created_at": 1,
+                        "staged_plugin": f"{WATCH_DIRECTORY}/{watch_token}/plugin",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with patch(
+                "ds5bridge_steamos.deferred_uninstall.execute_cleanup",
+                new=AsyncMock(return_value=True),
+            ) as execute:
+                recovered = await recover_cleanup(runtime, None, "deck", "/home/deck")
+
+            self.assertFalse(recovered)
+            execute.assert_not_awaited()
+            self.assertFalse((runtime / MARKER_FILE).exists())
+            self.assertFalse(watch_root.exists())
+
+    async def test_cleanup_lock_accepts_the_decky_data_directory_owner(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            runtime = Path(temporary) / "runtime"
+            runtime.mkdir()
+            lock_path = runtime / "pending-uninstall.lock"
+            lock_path.touch(mode=0o600)
+            actual_uid = os.geteuid()
+            with patch(
+                "ds5bridge_steamos.deferred_uninstall.os.geteuid",
+                return_value=actual_uid + 1,
+            ):
+                descriptor = _acquire_cleanup_lock(runtime)
+            try:
+                self.assertEqual(os.fstat(descriptor).st_uid, runtime.stat().st_uid)
+            finally:
+                fcntl.flock(descriptor, fcntl.LOCK_UN)
+                os.close(descriptor)
 
     async def test_true_uninstall_runs_all_cleanup_steps(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
